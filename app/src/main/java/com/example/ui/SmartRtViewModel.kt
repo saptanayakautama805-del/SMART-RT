@@ -1,0 +1,916 @@
+package com.example.ui
+
+import android.app.Application
+import android.content.Context
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.AuthCancelledException
+import com.example.data.AuthSessionManager
+import com.example.data.BrandingConfig
+import com.example.data.DashboardStats
+import com.example.data.FirebaseAdminSyncRepository
+import com.example.data.FirebaseAuthHelper
+import com.example.data.KasExportManager
+import com.example.data.KasTransaksiEntity
+import com.example.data.KegiatanEntity
+import com.example.data.LingkunganEntity
+import com.example.data.LogAktivitasEntity
+import com.example.data.PengaduanEntity
+import com.example.data.PengajuanSuratEntity
+import com.example.data.PengumumanEntity
+import com.example.data.PollPresentation
+import com.example.data.PollingEntity
+import com.example.data.PublicKasSummary
+import com.example.data.RegionInfo
+import com.example.data.RolePermissions
+import com.example.data.RtAlertItem
+import com.example.data.RtBackgroundSyncWorker
+import com.example.data.RtModule
+import com.example.data.SecurityUtils
+import com.example.data.SmartRtDatabase
+import com.example.data.SmartRtNotificationHelper
+import com.example.data.SmartRtRepository
+import com.example.data.SosLaporanEntity
+import com.example.data.UmkmEntity
+import com.example.data.UserEntity
+import com.example.data.UserRole
+import com.example.data.WargaEntity
+import com.google.firebase.FirebaseApp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+sealed interface AppDestination {
+  data object Dashboard : AppDestination
+  data class Module(val module: RtModule) : AppDestination
+  data object UsersAndSettings : AppDestination
+  data object Account : AppDestination
+}
+
+data class FeedbackBanner(
+  val message: String,
+  val isError: Boolean = false,
+)
+
+class SmartRtViewModel(application: Application) : AndroidViewModel(application) {
+  private val repository = SmartRtRepository(SmartRtDatabase.getInstance(application).dao())
+  private val firebaseSyncRepository: FirebaseAdminSyncRepository? by lazy {
+    if (FirebaseApp.getApps(getApplication()).isNotEmpty()) {
+      FirebaseAdminSyncRepository.create(getApplication())
+    } else {
+      null
+    }
+  }
+
+  private var firestoreSyncJob: Job? = null
+  private var pendingTargetModule: RtModule? = null
+
+  private val _isSeedReady = MutableStateFlow(false)
+  val isSeedReady: StateFlow<Boolean> = _isSeedReady.asStateFlow()
+
+  private val _currentUser = MutableStateFlow<UserEntity?>(null)
+  val currentUser: StateFlow<UserEntity?> = _currentUser.asStateFlow()
+
+  private val _firebaseAuthUid = MutableStateFlow<String?>(null)
+  val firebaseAuthUid: StateFlow<String?> = _firebaseAuthUid.asStateFlow()
+
+  private val _cloudSyncBusy = MutableStateFlow(false)
+  val cloudSyncBusy: StateFlow<Boolean> = _cloudSyncBusy.asStateFlow()
+
+  private val _cloudSyncStatus = MutableStateFlow<String?>(null)
+  val cloudSyncStatus: StateFlow<String?> = _cloudSyncStatus.asStateFlow()
+
+  private val _destination = MutableStateFlow<AppDestination>(AppDestination.Dashboard)
+  val destination: StateFlow<AppDestination> = _destination.asStateFlow()
+
+  private val _loginLoading = MutableStateFlow(false)
+  val loginLoading: StateFlow<Boolean> = _loginLoading.asStateFlow()
+
+  private val _loginError = MutableStateFlow<String?>(null)
+  val loginError: StateFlow<String?> = _loginError.asStateFlow()
+
+  private val _feedback = MutableStateFlow<FeedbackBanner?>(null)
+  val feedback: StateFlow<FeedbackBanner?> = _feedback.asStateFlow()
+
+  private val _pushNotifEnabled = MutableStateFlow(AuthSessionManager.isPushNotifEnabled(application))
+  val pushNotifEnabled: StateFlow<Boolean> = _pushNotifEnabled.asStateFlow()
+
+  val brandingConfig: StateFlow<BrandingConfig> = repository.observeBrandingConfig()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BrandingConfig())
+
+  val regionInfo: StateFlow<RegionInfo> = repository.observeRegionInfo()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), RegionInfo())
+
+  val publicKasEnabled: StateFlow<Boolean> = repository.observePublicKasEnabled()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+  val publicKas: StateFlow<PublicKasSummary> = repository.observePublicKas()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PublicKasSummary())
+
+  val dashboardStats: StateFlow<DashboardStats> = repository.observeDashboardStats()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardStats())
+
+  val publicPengumuman: StateFlow<List<PengumumanEntity>> = repository.observePengumuman()
+    .map { list ->
+      list.filter { it.status.lowercase() in setOf("terbit", "aktif", "published") }
+    }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val publicKegiatan: StateFlow<List<KegiatanEntity>> = repository.observeKegiatan()
+    .map { list ->
+      list.filter { it.status.lowercase() !in setOf("draft", "batal", "ditolak", "nonaktif") }
+    }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val wargaList: StateFlow<List<WargaEntity>> = combine(
+    _currentUser,
+    repository.observeWarga(),
+  ) { user, list ->
+    if (user == null) emptyList()
+    else if (UserRole.fromKey(user.role) == UserRole.WARGA) {
+      list.filter { it.wargaId == user.wargaId }
+    } else list
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val suratList: StateFlow<List<PengajuanSuratEntity>> = combine(
+    _currentUser,
+    repository.observePengajuanSurat(),
+  ) { user, list ->
+    if (user == null) emptyList()
+    else if (UserRole.fromKey(user.role) == UserRole.WARGA) {
+      list.filter { it.wargaId == user.wargaId }
+    } else list
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val kasList: StateFlow<List<KasTransaksiEntity>> = combine(
+    _currentUser,
+    repository.observeKas(),
+  ) { user, list ->
+    if (user == null) emptyList()
+    else if (UserRole.fromKey(user.role) == UserRole.WARGA) {
+      list.filter {
+        it.status.equals("Disetujui", ignoreCase = true) ||
+          it.status.equals("Approved", ignoreCase = true)
+      }
+    } else list
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val sosList: StateFlow<List<SosLaporanEntity>> = combine(
+    _currentUser,
+    repository.observeSos(),
+  ) { user, list ->
+    if (user == null) emptyList()
+    else if (UserRole.fromKey(user.role) == UserRole.WARGA) {
+      list.filter { it.wargaId == user.wargaId }
+    } else list
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val lingkunganList: StateFlow<List<LingkunganEntity>> = combine(
+    _currentUser,
+    repository.observeLingkungan(),
+  ) { user, list ->
+    if (user == null) emptyList()
+    else if (UserRole.fromKey(user.role) == UserRole.WARGA) {
+      list.filter { it.wargaId == user.wargaId }
+    } else list
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val pengaduanList: StateFlow<List<PengaduanEntity>> = combine(
+    _currentUser,
+    repository.observePengaduan(),
+  ) { user, list ->
+    if (user == null) emptyList()
+    else if (UserRole.fromKey(user.role) == UserRole.WARGA) {
+      list.filter { it.wargaId == user.wargaId }
+    } else list
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val pengumumanList: StateFlow<List<PengumumanEntity>> = combine(
+    _currentUser,
+    repository.observePengumuman(),
+  ) { user, list ->
+    if (user == null) emptyList()
+    else if (UserRole.fromKey(user.role) == UserRole.WARGA) {
+      list.filter { it.status.lowercase() in setOf("terbit", "aktif", "published") }
+    } else list
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val kegiatanList: StateFlow<List<KegiatanEntity>> = combine(
+    _currentUser,
+    repository.observeKegiatan(),
+  ) { user, list ->
+    if (user == null) emptyList()
+    else if (UserRole.fromKey(user.role) == UserRole.WARGA) {
+      list.filter { it.status.lowercase() !in setOf("draft", "batal", "ditolak", "nonaktif") }
+    } else list
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val umkmList: StateFlow<List<UmkmEntity>> = combine(
+    _currentUser,
+    repository.observeUmkm(),
+  ) { user, list ->
+    if (user == null) emptyList()
+    else if (UserRole.fromKey(user.role) == UserRole.WARGA) {
+      list.filter { it.status.lowercase() !in setOf("draft", "batal", "ditolak", "nonaktif") }
+    } else list
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val pollPresentations: StateFlow<List<PollPresentation>> = combine(
+    _currentUser,
+    repository.observePolling(),
+    repository.observeVotes(),
+  ) { user, polls, votes ->
+    if (user == null) return@combine emptyList()
+    val role = UserRole.fromKey(user.role)
+    val today = SecurityUtils.todayIso()
+    polls.filter { poll ->
+      role != UserRole.WARGA ||
+        poll.status.lowercase() in setOf("aktif", "terbit", "published", "selesai", "closed")
+    }.map { poll ->
+      val opts = poll.opsiPipe.split("|").map { it.trim() }.filter { it.isNotEmpty() }
+      val counts = opts.associateWith { 0 }.toMutableMap()
+      var total = 0
+      var hasVoted = false
+      votes.forEach { vote ->
+        if (vote.pollingId == poll.pollingId) {
+          if (counts.containsKey(vote.pilihan)) {
+            counts[vote.pilihan] = (counts[vote.pilihan] ?: 0) + 1
+          }
+          total++
+          if (user.wargaId.isNotBlank() && vote.wargaId == user.wargaId) {
+            hasVoted = true
+          }
+        }
+      }
+      val statusLower = poll.status.lowercase()
+      val isOpen = (poll.tanggalMulai.isBlank() || today >= poll.tanggalMulai) &&
+        (poll.tanggalSelesai.isBlank() || today <= poll.tanggalSelesai) &&
+        statusLower in setOf("aktif", "terbit", "published", "")
+      val revealResults = role != UserRole.WARGA || !isOpen
+      PollPresentation(
+        poll = poll,
+        options = opts,
+        counts = if (revealResults) counts else emptyMap(),
+        totalVotes = if (revealResults) total else null,
+        hasVoted = hasVoted,
+        canVote = role == UserRole.WARGA && user.wargaId.isNotBlank(),
+        isOpen = isOpen,
+      )
+    }
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val logsList: StateFlow<List<LogAktivitasEntity>> = combine(
+    _currentUser,
+    repository.observeLogs(),
+  ) { user, logs ->
+    if (user == null) emptyList()
+    else {
+      val role = UserRole.fromKey(user.role)
+      if (!RolePermissions.hasPermission(role, "laporan.read")) emptyList()
+      else if (role == UserRole.SUPER_ADMIN) logs
+      else logs.map { it.copy(keterangan = "") }
+    }
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val usersList: StateFlow<List<UserEntity>> = combine(
+    _currentUser,
+    repository.observeUsers(),
+  ) { user, users ->
+    if (user != null && UserRole.fromKey(user.role) == UserRole.SUPER_ADMIN) users
+    else emptyList()
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val alerts: StateFlow<List<RtAlertItem>> = combine(
+    _currentUser,
+    kasList,
+    sosList,
+    suratList,
+    pengaduanList,
+    pengumumanList,
+  ) { args ->
+    val user = args[0] as? UserEntity ?: return@combine emptyList()
+    @Suppress("UNCHECKED_CAST")
+    val kas = args[1] as List<KasTransaksiEntity>
+    @Suppress("UNCHECKED_CAST")
+    val sos = args[2] as List<SosLaporanEntity>
+    @Suppress("UNCHECKED_CAST")
+    val surat = args[3] as List<PengajuanSuratEntity>
+    @Suppress("UNCHECKED_CAST")
+    val aduan = args[4] as List<PengaduanEntity>
+    @Suppress("UNCHECKED_CAST")
+    val pengumuman = args[5] as List<PengumumanEntity>
+
+    val role = UserRole.fromKey(user.role)
+    val items = mutableListOf<RtAlertItem>()
+
+    val activeSos = sos.filter { it.status.lowercase() in setOf("menunggu", "pending", "diproses") }
+    if (activeSos.isNotEmpty() && RolePermissions.hasPermission(role, "sos.read")) {
+      items += RtAlertItem(
+        id = "alert-sos",
+        title = "${activeSos.size} Laporan SOS Aktif",
+        message = activeSos.first().let { "${it.lokasi} · ${it.keterangan}" },
+        module = RtModule.SECURITY,
+        isUrgent = true,
+        timestampLabel = activeSos.first().tanggal,
+      )
+    }
+
+    val pendingKas = kas.filter { it.status.lowercase() in setOf("", "menunggu", "pending") }
+    if (pendingKas.isNotEmpty() && RolePermissions.canApproveFinance(role)) {
+      items += RtAlertItem(
+        id = "alert-kas",
+        title = "${pendingKas.size} Transaksi Kas Menunggu Persetujuan",
+        message = "Ketuk untuk menyetujui agar masuk ke Realtime Kas RT.",
+        module = RtModule.FINANCE,
+        isUrgent = true,
+        timestampLabel = pendingKas.first().tanggal,
+      )
+    }
+
+    val pendingSurat = surat.filter { it.status.lowercase() in setOf("menunggu", "pending") }
+    if (pendingSurat.isNotEmpty() && RolePermissions.hasPermission(role, "surat.read")) {
+      items += RtAlertItem(
+        id = "alert-surat",
+        title = "${pendingSurat.size} Permohonan Surat Berstatus Menunggu",
+        message = pendingSurat.first().jenisSurat,
+        module = RtModule.SERVICE,
+        isUrgent = false,
+        timestampLabel = pendingSurat.first().tanggalPengajuan,
+      )
+    }
+
+    val activeAduan = aduan.filter { it.status.lowercase() in setOf("menunggu", "pending", "diproses") }
+    if (activeAduan.isNotEmpty() && RolePermissions.hasPermission(role, "pengaduan.read")) {
+      items += RtAlertItem(
+        id = "alert-aduan",
+        title = "${activeAduan.size} Aspirasi / Aduan Aktif",
+        message = activeAduan.first().judul,
+        module = RtModule.COMPLAINT,
+        isUrgent = false,
+        timestampLabel = activeAduan.first().tanggal,
+      )
+    }
+
+    pengumuman.firstOrNull {
+      it.status.equals("Terbit", ignoreCase = true) || it.status.equals("Aktif", ignoreCase = true)
+    }?.let { ann ->
+      items += RtAlertItem(
+        id = "alert-ann-${ann.pengumumanId}",
+        title = ann.judul,
+        message = ann.isi,
+        module = RtModule.COMMUNITY,
+        isUrgent = false,
+        timestampLabel = ann.tanggal,
+      )
+    }
+
+    items
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  init {
+    viewModelScope.launch {
+      repository.ensureSeeded()
+      val ctx = getApplication<Application>()
+      SmartRtNotificationHelper.ensureChannel(ctx)
+      RtBackgroundSyncWorker.ensurePeriodicScheduled(ctx)
+
+      // Restore previous active session cleanly (without requiring Google Sign-In)
+      val savedUserId = AuthSessionManager.getLoggedInUserId(ctx)
+      if (!savedUserId.isNullOrBlank()) {
+        val restored = repository.restoreSessionUser(savedUserId)
+        if (restored != null) {
+          _currentUser.value = restored
+          pendingTargetModule?.let { mod ->
+            if (mod in RolePermissions.visibleModules(UserRole.fromKey(restored.role))) {
+              _destination.value = AppDestination.Module(mod)
+            }
+            pendingTargetModule = null
+          }
+        } else {
+          AuthSessionManager.clearSession(ctx)
+        }
+      }
+
+      if (FirebaseApp.getApps(ctx).isNotEmpty()) {
+        _firebaseAuthUid.value = FirebaseAuthHelper.currentFirebaseUser()?.uid
+      }
+      _isSeedReady.value = true
+    }
+  }
+
+  fun clearLoginError() {
+    _loginError.value = null
+  }
+
+  fun clearFeedback() {
+    _feedback.value = null
+  }
+
+  fun reportFeedback(message: String, isError: Boolean = false) {
+    _feedback.value = FeedbackBanner(message = message, isError = isError)
+  }
+
+  fun handleNotificationIntentModule(moduleKey: String?) {
+    val module = RtModule.fromKey(moduleKey) ?: return
+    val user = _currentUser.value
+    if (user != null) {
+      val visible = RolePermissions.visibleModules(UserRole.fromKey(user.role))
+      if (module in visible) {
+        _destination.value = AppDestination.Module(module)
+      }
+    } else {
+      pendingTargetModule = module
+    }
+  }
+
+  fun loginWithUsername(username: String, password: String) {
+    viewModelScope.launch {
+      _loginLoading.value = true
+      _loginError.value = null
+      try {
+        val user = repository.loginByUsername(username, password)
+        AuthSessionManager.saveLoggedInUser(getApplication(), user.userId)
+        _currentUser.value = user
+        val target = pendingTargetModule
+        pendingTargetModule = null
+        _destination.value = if (target != null && target in RolePermissions.visibleModules(UserRole.fromKey(user.role))) {
+          AppDestination.Module(target)
+        } else {
+          AppDestination.Dashboard
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        _loginError.value = e.message ?: "Gagal masuk ke aplikasi."
+      } finally {
+        _loginLoading.value = false
+      }
+    }
+  }
+
+  fun connectAndSyncFirestore(activityContext: Context) {
+    val actor = _currentUser.value ?: return
+    if (UserRole.fromKey(actor.role) != UserRole.SUPER_ADMIN) {
+      _feedback.value = FeedbackBanner("Sinkronisasi Cloud Firestore hanya tersedia untuk Super Admin.", isError = true)
+      return
+    }
+    val syncRepo = firebaseSyncRepository ?: run {
+      _feedback.value = FeedbackBanner("Firebase belum terkonfigurasi pada project ini.", isError = true)
+      return
+    }
+
+    viewModelScope.launch {
+      _cloudSyncBusy.value = true
+      try {
+        val existingFb = FirebaseAuthHelper.currentFirebaseUser()
+        val fbUser = existingFb ?: FirebaseAuthHelper.signInWithGoogle(activityContext).getOrElse { err ->
+          if (err !is AuthCancelledException) {
+            _feedback.value = FeedbackBanner(err.message ?: "Gagal menghubungkan Cloud Firestore.", isError = true)
+          }
+          return@launch
+        }
+
+        _firebaseAuthUid.value = fbUser.uid
+        syncRepo.upsertAdminProfile(fbUser.uid, fbUser.email.orEmpty(), actor.nama).getOrThrow()
+
+        val snapshot = repository.buildWorkspaceSnapshot()
+        val count = syncRepo.syncFullWorkspace(fbUser.uid, snapshot).getOrThrow()
+        _cloudSyncStatus.value = "Tersinkron ke Firestore (${SecurityUtils.nowDateTime()}) · $count dokumen"
+        _feedback.value = FeedbackBanner("Backup $count dokumen RT ke Cloud Firestore berhasil.", isError = false)
+        startMemberListener(fbUser.uid)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        _feedback.value = FeedbackBanner(e.message ?: "Gagal menyinkronkan data ke Firestore.", isError = true)
+      } finally {
+        _cloudSyncBusy.value = false
+      }
+    }
+  }
+
+  fun restoreFromFirestore(activityContext: Context) {
+    val actor = _currentUser.value ?: return
+    if (UserRole.fromKey(actor.role) != UserRole.SUPER_ADMIN) return
+    val syncRepo = firebaseSyncRepository ?: return
+
+    viewModelScope.launch {
+      _cloudSyncBusy.value = true
+      try {
+        val existingFb = FirebaseAuthHelper.currentFirebaseUser()
+        val fbUser = existingFb ?: FirebaseAuthHelper.signInWithGoogle(activityContext).getOrElse { err ->
+          if (err !is AuthCancelledException) {
+            _feedback.value = FeedbackBanner(err.message ?: "Gagal menghubungkan Cloud Firestore.", isError = true)
+          }
+          return@launch
+        }
+        _firebaseAuthUid.value = fbUser.uid
+        val restored = syncRepo.restoreWorkspace(fbUser.uid).getOrThrow()
+        repository.applyRestoredWorkspace(actor, restored)
+        _cloudSyncStatus.value = "Dipulihkan dari Firestore (${SecurityUtils.nowDateTime()})"
+        _feedback.value = FeedbackBanner(
+          "Berhasil memulihkan ${restored.warga.size} data warga & ${restored.kas.size} transaksi kas dari Firestore.",
+          isError = false,
+        )
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        _feedback.value = FeedbackBanner(e.message ?: "Gagal memulihkan data dari Firestore.", isError = true)
+      } finally {
+        _cloudSyncBusy.value = false
+      }
+    }
+  }
+
+  fun disconnectFirestoreSync(activityContext: Context) {
+    firestoreSyncJob?.cancel()
+    firestoreSyncJob = null
+    viewModelScope.launch {
+      if (FirebaseApp.getApps(activityContext).isNotEmpty()) {
+        FirebaseAuthHelper.signOut(activityContext)
+      }
+      _firebaseAuthUid.value = null
+      _cloudSyncStatus.value = "Koneksi Cloud Firestore diputus (mode lokal tetap aktif)."
+      _feedback.value = FeedbackBanner("Koneksi Cloud Firestore diputus.", isError = false)
+    }
+  }
+
+  private fun startMemberListener(uid: String) {
+    val syncRepo = firebaseSyncRepository ?: return
+    firestoreSyncJob?.cancel()
+    firestoreSyncJob = viewModelScope.launch {
+      syncRepo.observeMemberAccounts(uid)
+        .catch { err ->
+          _cloudSyncStatus.value = err.message
+        }
+        .collect { remoteList ->
+          if (remoteList.isNotEmpty()) {
+            repository.mergeRemoteMemberAccounts(remoteList)
+          }
+        }
+    }
+  }
+
+  fun setPushNotifEnabled(enabled: Boolean) {
+    AuthSessionManager.setPushNotifEnabled(getApplication(), enabled)
+    _pushNotifEnabled.value = enabled
+    if (enabled) {
+      RtBackgroundSyncWorker.ensurePeriodicScheduled(getApplication())
+      _feedback.value = FeedbackBanner("Notifikasi latar belakang diaktifkan saat aplikasi ditutup/tidak aktif.", isError = false)
+    } else {
+      _feedback.value = FeedbackBanner("Notifikasi latar belakang dinonaktifkan.", isError = false)
+    }
+  }
+
+  fun triggerBackgroundTestNotification() {
+    val ctx = getApplication<Application>()
+    if (!SmartRtNotificationHelper.hasNotificationPermission(ctx)) {
+      _feedback.value = FeedbackBanner("Izinkan notifikasi Android terlebih dahulu agar notifikasi dapat tampil.", isError = true)
+      return
+    }
+    RtBackgroundSyncWorker.scheduleDelayedBackgroundCheck(ctx, delaySeconds = 5L, forceTest = true)
+    _feedback.value = FeedbackBanner(
+      "Notifikasi latar belakang dijadwalkan 5 detik lagi. Coba tutup/minimize aplikasi sekarang untuk melihat notifikasi.",
+      isError = false,
+    )
+  }
+
+  fun logout() {
+    val actor = _currentUser.value
+    firestoreSyncJob?.cancel()
+    firestoreSyncJob = null
+    viewModelScope.launch {
+      if (actor != null) {
+        repository.logActivity(actor, "Logout", "Pengguna keluar dari aplikasi")
+      }
+      AuthSessionManager.clearSession(getApplication())
+      _currentUser.value = null
+      _destination.value = AppDestination.Dashboard
+      _loginError.value = null
+      _feedback.value = null
+    }
+  }
+
+  fun navigateTo(dest: AppDestination) {
+    _destination.value = dest
+  }
+
+  fun navigateBackToDashboard() {
+    _destination.value = AppDestination.Dashboard
+  }
+
+  private fun runAction(successMessage: String? = null, block: suspend (UserEntity) -> Unit) {
+    val actor = _currentUser.value ?: return
+    viewModelScope.launch {
+      try {
+        block(actor)
+        if (successMessage != null) {
+          _feedback.value = FeedbackBanner(successMessage, isError = false)
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        _feedback.value = FeedbackBanner(e.message ?: "Terjadi kesalahan.", isError = true)
+      }
+    }
+  }
+
+  fun changeOwnPassword(oldPass: String, newPass: String, confirmPass: String, onSuccessReauth: () -> Unit) {
+    val actor = _currentUser.value ?: return
+    if (newPass != confirmPass) {
+      _feedback.value = FeedbackBanner("Konfirmasi kata sandi baru tidak cocok.", isError = true)
+      return
+    }
+    viewModelScope.launch {
+      try {
+        repository.changeOwnPassword(actor.userId, oldPass, newPass)
+        AuthSessionManager.clearSession(getApplication())
+        firestoreSyncJob?.cancel()
+        firestoreSyncJob = null
+        _currentUser.value = null
+        _destination.value = AppDestination.Dashboard
+        _loginError.value = null
+        onSuccessReauth()
+      } catch (e: Exception) {
+        _feedback.value = FeedbackBanner(e.message ?: "Gagal memperbarui kata sandi.", isError = true)
+      }
+    }
+  }
+
+  fun updateSuperAdminProfile(newUsername: String, nama: String, noHp: String) {
+    runAction("Profil & Username Super Admin berhasil diperbarui.") { actor ->
+      val updated = repository.updateSuperAdminUsernameAndProfile(actor, newUsername, nama, noHp)
+      _currentUser.value = updated
+    }
+  }
+
+  fun saveMemberAccount(
+    existingUserId: String?,
+    username: String,
+    nama: String,
+    noHp: String,
+    wargaId: String,
+    role: UserRole,
+    status: String,
+    password: String,
+    onDone: () -> Unit,
+  ) {
+    runAction(if (existingUserId.isNullOrBlank()) "Akun baru berhasil dibuat." else "Akun berhasil diperbarui.") { actor ->
+      val savedEntity = repository.saveMemberAccount(
+        actor = actor,
+        existingUserId = existingUserId,
+        username = username,
+        nama = nama,
+        noHp = noHp,
+        wargaId = wargaId,
+        role = role,
+        status = status,
+        rawPassword = password,
+      )
+      val uid = _firebaseAuthUid.value
+      if (uid != null && firebaseSyncRepository != null) {
+        val syncResult = firebaseSyncRepository!!.syncMemberAccount(uid, savedEntity)
+        if (syncResult.isFailure) {
+          throw IllegalStateException(
+            syncResult.exceptionOrNull()?.message ?: "Akun tersimpan lokal, tetapi gagal sinkron ke Firestore.",
+          )
+        }
+      }
+      onDone()
+    }
+  }
+
+  fun saveSettings(
+    publicKas: Boolean,
+    namaRt: String,
+    kelurahan: String,
+    kota: String,
+  ) {
+    runAction("Pengaturan wilayah & publikasi Realtime Kas RT berhasil disimpan.") { actor ->
+      repository.saveSettings(actor, publicKas, namaRt, kelurahan, kota)
+    }
+  }
+
+  fun saveBrandingConfig(branding: BrandingConfig) {
+    runAction("Seluruh teks & identitas aplikasi berhasil diperbarui.") { actor ->
+      repository.saveBrandingConfig(actor, branding)
+    }
+  }
+
+  fun resetBrandingConfig() {
+    runAction("Teks aplikasi dikembalikan ke setelan awal RT 32 RW 07.") { actor ->
+      repository.resetBrandingConfig(actor)
+    }
+  }
+
+  // Module Actions
+  fun saveWarga(item: WargaEntity, isNew: Boolean, onDone: () -> Unit) {
+    runAction(if (isNew) "Data warga ditambahkan." else "Data warga diperbarui.") { actor ->
+      repository.saveWarga(actor, item, isNew)
+      onDone()
+    }
+  }
+
+  fun deleteWarga(wargaId: String) {
+    runAction("Data warga dihapus.") { actor -> repository.deleteWarga(actor, wargaId) }
+  }
+
+  fun saveSurat(item: PengajuanSuratEntity, isNew: Boolean, onDone: () -> Unit) {
+    runAction(if (isNew) "Pengajuan surat dikirim." else "Pengajuan surat diperbarui.") { actor ->
+      repository.savePengajuanSurat(actor, item, isNew)
+      onDone()
+    }
+  }
+
+  fun deleteSurat(id: String) {
+    runAction("Pengajuan surat dihapus.") { actor -> repository.deletePengajuanSurat(actor, id) }
+  }
+
+  fun saveKas(item: KasTransaksiEntity, isNew: Boolean, onDone: () -> Unit) {
+    runAction("Transaksi kas disimpan dengan status Menunggu persetujuan.") { actor ->
+      repository.saveKas(actor, item, isNew)
+      onDone()
+    }
+  }
+
+  fun approveOrRejectKas(id: String, approve: Boolean) {
+    runAction(if (approve) "Transaksi disetujui dan masuk ke Realtime Kas RT." else "Transaksi ditolak.") { actor ->
+      repository.approveOrRejectKas(actor, id, approve)
+    }
+  }
+
+  fun saveSos(item: SosLaporanEntity, isNew: Boolean, onDone: () -> Unit) {
+    runAction(if (isNew) "Laporan SOS dicatat." else "Laporan SOS diperbarui.") { actor ->
+      repository.saveSos(actor, item, isNew)
+      onDone()
+    }
+  }
+
+  fun deleteSos(id: String) {
+    runAction("Laporan SOS dihapus.") { actor -> repository.deleteSos(actor, id) }
+  }
+
+  fun saveLingkungan(item: LingkunganEntity, isNew: Boolean, onDone: () -> Unit) {
+    runAction(if (isNew) "Laporan lingkungan dikirim." else "Laporan lingkungan diperbarui.") { actor ->
+      repository.saveLingkungan(actor, item, isNew)
+      onDone()
+    }
+  }
+
+  fun deleteLingkungan(id: String) {
+    runAction("Laporan lingkungan dihapus.") { actor -> repository.deleteLingkungan(actor, id) }
+  }
+
+  fun savePengaduan(item: PengaduanEntity, isNew: Boolean, onDone: () -> Unit) {
+    runAction(if (isNew) "Pengaduan dikirim." else "Pengaduan diperbarui.") { actor ->
+      repository.savePengaduan(actor, item, isNew)
+      onDone()
+    }
+  }
+
+  fun deletePengaduan(id: String) {
+    runAction("Pengaduan dihapus.") { actor -> repository.deletePengaduan(actor, id) }
+  }
+
+  fun savePolling(item: PollingEntity, isNew: Boolean, onDone: () -> Unit) {
+    runAction(if (isNew) "Polling baru dibuat." else "Polling diperbarui.") { actor ->
+      repository.savePolling(actor, item, isNew)
+      onDone()
+    }
+  }
+
+  fun deletePolling(id: String) {
+    runAction("Polling dihapus.") { actor -> repository.deletePolling(actor, id) }
+  }
+
+  fun castVote(pollingId: String, choice: String) {
+    runAction("Suara Anda berhasil dicatat.") { actor ->
+      repository.castVote(actor, pollingId, choice)
+    }
+  }
+
+  fun savePengumuman(judul: String, isi: String, status: String, onDone: () -> Unit) {
+    runAction("Pengumuman berhasil disimpan.") { actor ->
+      repository.savePengumuman(actor, judul, isi, status)
+      onDone()
+    }
+  }
+
+  fun saveKegiatan(item: KegiatanEntity, isNew: Boolean, onDone: () -> Unit) {
+    runAction(if (isNew) "Kegiatan baru ditambahkan." else "Kegiatan diperbarui.") { actor ->
+      repository.saveKegiatan(actor, item, isNew)
+      onDone()
+    }
+  }
+
+  fun deleteKegiatan(id: String) {
+    runAction("Kegiatan dihapus.") { actor -> repository.deleteKegiatan(actor, id) }
+  }
+
+  fun saveUmkm(item: UmkmEntity, isNew: Boolean, onDone: () -> Unit) {
+    runAction(if (isNew) "Usaha UMKM ditambahkan." else "Data UMKM diperbarui.") { actor ->
+      repository.saveUmkm(actor, item, isNew)
+      onDone()
+    }
+  }
+
+  fun deleteUmkm(id: String) {
+    runAction("Data UMKM dihapus.") { actor -> repository.deleteUmkm(actor, id) }
+  }
+
+  fun buildCsvReport(module: RtModule): String {
+    val sb = StringBuilder()
+    fun row(vararg cells: Any?) {
+      sb.append(cells.joinToString(",") { SecurityUtils.sanitizeCsvCell(it) }).append("\n")
+    }
+    when (module) {
+      RtModule.DEMOGRAFI -> {
+        row("WargaID", "Nama", "NoHP", "Alamat", "Blok", "StatusKependudukan", "TanggalInput")
+        wargaList.value.forEach { row(it.wargaId, it.nama, it.noHp, it.alamat, it.blok, it.statusKependudukan, it.tanggalInput) }
+      }
+      RtModule.SERVICE -> {
+        row("PengajuanID", "WargaID", "JenisSurat", "Keperluan", "Status", "CatatanPengurus", "TanggalPengajuan")
+        suratList.value.forEach { row(it.pengajuanId, it.wargaId, it.jenisSurat, it.keperluan, it.status, it.catatanPengurus, it.tanggalPengajuan) }
+      }
+      RtModule.FINANCE -> {
+        row("TransaksiID", "Tanggal", "Jenis", "Kategori", "Keterangan", "KeteranganPublik", "Nominal", "Petugas", "Status", "DiperiksaOleh")
+        kasList.value.forEach { row(it.transaksiId, it.tanggal, it.jenis, it.kategori, it.keterangan, it.keteranganPublik, it.nominal, it.petugas, it.status, it.diperiksaOleh) }
+      }
+      RtModule.SECURITY -> {
+        row("SOS_ID", "WargaID", "Nama", "NoHP", "Lokasi", "Keterangan", "Tanggal", "Status")
+        sosList.value.forEach { row(it.sosId, it.wargaId, it.nama, it.noHp, it.lokasi, it.keterangan, it.tanggal, it.status) }
+      }
+      RtModule.ENVIRONMENT -> {
+        row("LaporanID", "WargaID", "JenisLaporan", "Keterangan", "Tanggal", "Status")
+        lingkunganList.value.forEach { row(it.laporanId, it.wargaId, it.jenisLaporan, it.keterangan, it.tanggal, it.status) }
+      }
+      RtModule.COMPLAINT -> {
+        row("AduanID", "WargaID", "Judul", "Isi", "Tanggal", "Status", "Tanggapan")
+        pengaduanList.value.forEach { row(it.aduanId, it.wargaId, it.judul, it.isi, it.tanggal, it.status, it.tanggapan) }
+      }
+      RtModule.DEMOCRACY -> {
+        row("PollingID", "Judul", "Pertanyaan", "TanggalMulai", "TanggalSelesai", "Status", "Opsi")
+        pollPresentations.value.forEach { val p = it.poll; row(p.pollingId, p.judul, p.pertanyaan, p.tanggalMulai, p.tanggalSelesai, p.status, p.opsiPipe) }
+      }
+      RtModule.COMMUNITY -> {
+        row("KegiatanID", "NamaKegiatan", "Deskripsi", "Tanggal", "Lokasi", "Status")
+        kegiatanList.value.forEach { row(it.kegiatanId, it.namaKegiatan, it.deskripsi, it.tanggal, it.lokasi, it.status) }
+      }
+      RtModule.UMKM -> {
+        row("UMKM_ID", "NamaUsaha", "Pemilik", "Kategori", "Kontak", "Deskripsi", "Status")
+        umkmList.value.forEach { row(it.umkmId, it.namaUsaha, it.pemilik, it.kategori, it.kontak, it.deskripsi, it.status) }
+      }
+      RtModule.MONITORING -> {
+        row("LogID", "UserID", "Aktivitas", "Keterangan", "Tanggal")
+        logsList.value.forEach { row(it.logId, it.userId, it.aktivitas, it.keterangan, it.tanggal) }
+      }
+    }
+    return sb.toString()
+  }
+
+  fun buildSuperAdminKasCsvReport(): Pair<String, ByteArray> {
+    val actor = _currentUser.value
+      ?: throw IllegalStateException("Sesi pengguna tidak ditemukan.")
+    if (UserRole.fromKey(actor.role) != UserRole.SUPER_ADMIN) {
+      throw IllegalStateException("Ekspor Arsip Realtime Kas RT hanya diizinkan untuk Super Admin.")
+    }
+    val csv = KasExportManager.buildRealtimeKasCsv(
+      actor = actor,
+      region = regionInfo.value,
+      branding = brandingConfig.value,
+      summary = publicKas.value,
+      allTransactions = kasList.value,
+    )
+    val bytes = ("\uFEFF" + csv).toByteArray(Charsets.UTF_8)
+    viewModelScope.launch {
+      repository.logActivity(actor, "Ekspor Arsip Kas RT (CSV)", "${kasList.value.size} transaksi kas")
+    }
+    return KasExportManager.defaultFileName("csv") to bytes
+  }
+
+  fun buildSuperAdminKasPdfReport(): Pair<String, ByteArray> {
+    val actor = _currentUser.value
+      ?: throw IllegalStateException("Sesi pengguna tidak ditemukan.")
+    if (UserRole.fromKey(actor.role) != UserRole.SUPER_ADMIN) {
+      throw IllegalStateException("Ekspor Arsip Realtime Kas RT hanya diizinkan untuk Super Admin.")
+    }
+    val bytes = KasExportManager.buildRealtimeKasPdfBytes(
+      actor = actor,
+      region = regionInfo.value,
+      branding = brandingConfig.value,
+      summary = publicKas.value,
+      allTransactions = kasList.value,
+    )
+    viewModelScope.launch {
+      repository.logActivity(actor, "Ekspor Arsip Kas RT (PDF)", "${kasList.value.size} transaksi kas")
+    }
+    return KasExportManager.defaultFileName("pdf") to bytes
+  }
+}

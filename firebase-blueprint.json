@@ -1,0 +1,128 @@
+{
+  "entities": {
+    "AdminProfile": {
+      "title": "AdminProfile",
+      "description": "Verified workspace owner profile for optional Cloud Firestore synchronization.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "role": { "type": "string", "enum": ["super_admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "MemberAccount": {
+      "title": "MemberAccount",
+      "description": "Super Admin-managed username & password accounts for Ketua RT, Sekretaris, Bendahara, Pengurus, and Warga.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "username": { "type": "string" },
+        "nama": { "type": "string" },
+        "noHp": { "type": "string" },
+        "wargaId": { "type": "string" },
+        "role": { "type": "string", "enum": ["ketua_rt", "sekretaris", "bendahara", "pengurus", "warga"] },
+        "status": { "type": "string", "enum": ["aktif", "nonaktif"] },
+        "passwordHash": { "type": "string" },
+        "passwordSalt": { "type": "string" },
+        "tanggalDaftar": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "username", "nama", "role", "status", "passwordHash", "passwordSalt", "tanggalDaftar", "createdAt", "updatedAt"]
+    },
+    "RtSetting": {
+      "title": "RtSetting",
+      "description": "Editable branding texts, region identity, kas visibility, and notification configuration.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "kunci": { "type": "string" },
+        "nilai": { "type": "string" },
+        "keterangan": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "kunci", "nilai", "updatedAt"]
+    },
+    "WargaRecord": {
+      "title": "WargaRecord",
+      "description": "Resident demography record (E-Demografi).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "wargaId": { "type": "string" },
+        "nama": { "type": "string" },
+        "noHp": { "type": "string" },
+        "alamat": { "type": "string" },
+        "blok": { "type": "string" },
+        "statusKependudukan": { "type": "string" },
+        "tanggalInput": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "wargaId", "nama", "statusKependudukan", "updatedAt"]
+    },
+    "KasTransaksiRecord": {
+      "title": "KasTransaksiRecord",
+      "description": "RT cash inflow/outflow transaction record (E-Finance).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "transaksiId": { "type": "string" },
+        "tanggal": { "type": "string" },
+        "jenis": { "type": "string", "enum": ["Masuk", "Keluar"] },
+        "kategori": { "type": "string" },
+        "keterangan": { "type": "string" },
+        "keteranganPublik": { "type": "string" },
+        "nominal": { "type": "integer" },
+        "petugas": { "type": "string" },
+        "status": { "type": "string" },
+        "diperiksaOleh": { "type": "string" },
+        "diperiksaPada": { "type": "string" },
+        "createdAtMillis": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "transaksiId", "tanggal", "jenis", "kategori", "nominal", "status", "updatedAt"]
+    },
+    "ModuleDocument": {
+      "title": "ModuleDocument",
+      "description": "Structured RT module document (E-Service, E-Security, E-Environment, E-Complaint, E-Democracy, E-Community, E-UMKM, E-Monitoring).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "moduleType": { "type": "string" },
+        "recordId": { "type": "string" },
+        "payload": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "moduleType", "recordId", "payload", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminProfile" },
+      "description": "Cloud sync workspace owner profile."
+    },
+    "/users/{userId}/member_accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/MemberAccount" },
+      "description": "Super Admin-managed user credentials."
+    },
+    "/users/{userId}/rt_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/RtSetting" },
+      "description": "Customizable branding texts, RT identity, and notification settings."
+    },
+    "/users/{userId}/warga/{wargaId}": {
+      "schema": { "$ref": "#/entities/WargaRecord" },
+      "description": "E-Demografi resident records."
+    },
+    "/users/{userId}/kas_transaksi/{transaksiId}": {
+      "schema": { "$ref": "#/entities/KasTransaksiRecord" },
+      "description": "E-Finance Realtime Kas RT transactions."
+    },
+    "/users/{userId}/rt_modules/{docKey}": {
+      "schema": { "$ref": "#/entities/ModuleDocument" },
+      "description": "All other RT operational module records (surat, sos, lingkungan, pengaduan, polling, votes, pengumuman, kegiatan, umkm, logs)."
+    }
+  }
+}

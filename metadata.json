@@ -1,0 +1,6 @@
+{
+  "name": "SMART RT",
+  "description": "Platform digital SMART RT 32 / RW 07 dengan tema Aurum Analitik, pembagian role login, manajemen 10 modul warga, dan dashboard visual Realtime Kas RT.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

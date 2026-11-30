@@ -1,0 +1,750 @@
+/**
+ * SMART RT 32 / RW 07 - AURUM ANALITIK
+ * Backend Google Apps Script + Google Sheets
+ * Zona waktu: Asia/Jakarta
+ *
+ * MIGRASI AMAN:
+ * - Tidak membuat ulang spreadsheet jika SMART_RT_DATABASE_ID sudah terisi.
+ * - Tidak menghapus sheet, baris, akun, maupun data lama.
+ * - migrasiSmartRT_() hanya menambahkan kolom yang belum tersedia.
+ */
+
+const SMART_RT_CONFIG = {
+  name: 'DATABASE SMART RT 32 RW 07',
+  timezone: 'Asia/Jakarta',
+  sheets: {
+    PENGATURAN: ['Kunci','Nilai','Keterangan'],
+    PENGGUNA: ['UserID','Email','Nama','NoHP','WargaID','Role','Status','TanggalDaftar','PasswordHash','PasswordSalt','DibuatPada','TerakhirLogin','PasswordAlgo'],
+    WARGA: ['WargaID','Nama','NoHP','Alamat','Blok','StatusKependudukan','TanggalInput'],
+    PENGUMUMAN: ['PengumumanID','Judul','Isi','Pembuat','Tanggal','Status'],
+    PENGAJUAN_SURAT: ['PengajuanID','WargaID','JenisSurat','Keperluan','Status','CatatanPengurus','TanggalPengajuan'],
+    KAS: ['TransaksiID','Tanggal','Jenis','Kategori','Keterangan','KeteranganPublik','Nominal','Petugas','Status','DiperiksaOleh','DiperiksaPada'],
+    SOS: ['SOS_ID','WargaID','Nama','NoHP','Lokasi','Keterangan','Tanggal','Status'],
+    PENGADUAN: ['AduanID','WargaID','Judul','Isi','Tanggal','Status','Tanggapan'],
+    DEMOKRASI: ['PollingID','Judul','Pertanyaan','TanggalMulai','TanggalSelesai','Status','Opsi'],
+    SUARA_POLLING: ['VoteID','PollingID','WargaID','Pilihan','Tanggal'],
+    KEGIATAN: ['KegiatanID','NamaKegiatan','Deskripsi','Tanggal','Lokasi','Status'],
+    UMKM: ['UMKM_ID','NamaUsaha','Pemilik','Kategori','Kontak','Deskripsi','Status'],
+    LINGKUNGAN: ['LaporanID','WargaID','JenisLaporan','Keterangan','Tanggal','Status'],
+    NOTIFIKASI: ['NotifikasiID','UserID','Judul','Pesan','Tanggal','Status'],
+    LOG_AKTIVITAS: ['LogID','UserID','Aktivitas','Keterangan','Tanggal']
+  }
+};
+
+const SMART_RT_ROLES = ['super_admin','ketua_rt','sekretaris','bendahara','pengurus','warga'];
+
+const SMART_RT_PERMISSIONS = {
+  super_admin: ['*'],
+  ketua_rt: [
+    'warga.read','warga.write','pengumuman.read','pengumuman.write',
+    'surat.read','surat.create','surat.approve','surat.manage','kas.read','kas.approve','laporan.read',
+    'sos.read','sos.create','sos.manage','pengaduan.read','pengaduan.manage',
+    'polling.read','polling.manage','kegiatan.read','kegiatan.manage',
+    'umkm.read','umkm.manage','lingkungan.read','lingkungan.create','lingkungan.manage','pengaduan.create'
+  ],
+  sekretaris: [
+    'warga.read','warga.write','pengumuman.read','pengumuman.write',
+    'surat.read','surat.create','surat.manage','pengaduan.read',
+    'pengaduan.manage','kegiatan.read','kegiatan.manage',
+    'lingkungan.read','lingkungan.create','lingkungan.manage','pengaduan.create','sos.read'
+  ],
+  bendahara: ['warga.read','kas.read','kas.write','laporan.read'],
+  pengurus: [
+    'warga.read','pengumuman.read','surat.read','pengaduan.read',
+    'kegiatan.read','lingkungan.read','sos.read','umkm.read','polling.read'
+  ],
+  warga: [
+    'pengumuman.read','surat.read','surat.create','sos.read','sos.create',
+    'pengaduan.read','pengaduan.create','polling.read','polling.vote',
+    'kegiatan.read','umkm.read','lingkungan.read','lingkungan.create'
+  ]
+};
+
+const RT_MODULES = {
+  demografi:   {sheet:'WARGA',           id:'WargaID',     title:'E-Demografi',   read:'warga.read',      create:'warga.write',       update:'warga.write'},
+  service:     {sheet:'PENGAJUAN_SURAT', id:'PengajuanID', title:'E-Service',     read:'surat.read',       create:'surat.create',      update:'surat.manage'},
+  finance:     {sheet:'KAS',             id:'TransaksiID', title:'E-Finance',     read:'kas.read',         create:'kas.write',         update:'kas.write'},
+  security:    {sheet:'SOS',             id:'SOS_ID',      title:'E-Security',    read:'sos.read',         create:'sos.create',        update:'sos.manage'},
+  environment: {sheet:'LINGKUNGAN',      id:'LaporanID',   title:'E-Environment', read:'lingkungan.read', create:'lingkungan.create', update:'lingkungan.manage'},
+  complaint:   {sheet:'PENGADUAN',       id:'AduanID',     title:'E-Complaint',   read:'pengaduan.read',   create:'pengaduan.create',  update:'pengaduan.manage'},
+  democracy:   {sheet:'DEMOKRASI',       id:'PollingID',   title:'E-Democracy',   read:'polling.read',     create:'polling.manage',   update:'polling.manage'},
+  community:   {sheet:'KEGIATAN',        id:'KegiatanID',  title:'E-Community',   read:'kegiatan.read',    create:'kegiatan.manage',   update:'kegiatan.manage'},
+  umkm:        {sheet:'UMKM',            id:'UMKM_ID',     title:'E-UMKM',        read:'umkm.read',        create:'umkm.manage',       update:'umkm.manage'},
+  monitoring:  {sheet:'LOG_AKTIVITAS',   id:'LogID',       title:'E-Monitoring',  read:'laporan.read',     create:'monitoring.manage', update:'monitoring.manage'}
+};
+
+/* =========================
+   DATABASE DAN MIGRASI
+========================= */
+function setupSmartRT_() {
+  const props = PropertiesService.getScriptProperties();
+  const existingId = props.getProperty('SMART_RT_DATABASE_ID');
+  if (existingId) {
+    const existing = SpreadsheetApp.openById(existingId);
+    Logger.log('Database lama tetap digunakan: ' + existing.getUrl());
+    return {created:false, url:existing.getUrl(), message:'Database sudah tersedia. Tidak ada data yang dihapus.'};
+  }
+
+  const ss = SpreadsheetApp.create(SMART_RT_CONFIG.name);
+  ss.setSpreadsheetTimeZone(SMART_RT_CONFIG.timezone);
+  const first = ss.getSheets()[0];
+  first.setName('PENGATURAN');
+  Object.keys(SMART_RT_CONFIG.sheets).forEach(function(sheetName) {
+    const sheet = sheetName === 'PENGATURAN' ? first : ss.insertSheet(sheetName);
+    const headers = SMART_RT_CONFIG.sheets[sheetName];
+    sheet.getRange(1,1,1,headers.length).setValues([headers])
+      .setFontWeight('bold').setBackground('#171d26').setFontColor('#e4c98f');
+    sheet.setFrozenRows(1);
+    sheet.autoResizeColumns(1,headers.length);
+  });
+  first.getRange(2,1,3,3).setValues([
+    ['NAMA_RT','RT 32 / RW 07','Identitas lingkungan'],
+    ['KELURAHAN','Kricak','Kelurahan'],
+    ['KOTA','Yogyakarta','Kota']
+  ]);
+  props.setProperty('SMART_RT_DATABASE_ID',ss.getId());
+  Logger.log('Database baru dibuat: ' + ss.getUrl());
+  return {created:true,url:ss.getUrl()};
+}
+
+function getDatabase_() {
+  const id = PropertiesService.getScriptProperties().getProperty('SMART_RT_DATABASE_ID');
+  if (!id) throw new Error('SMART_RT_DATABASE_ID belum diatur. Hubungkan database lama terlebih dahulu.');
+  return SpreadsheetApp.openById(id);
+}
+
+function rtSheet_(name) {
+  const sheet = getDatabase_().getSheetByName(name);
+  if (!sheet) throw new Error('Sheet database "' + name + '" tidak ditemukan. Jalankan migrasiSmartRT_() dari editor Apps Script.');
+  return sheet;
+}
+
+function rtHeaders_(sheet) {
+  const lastCol = sheet.getLastColumn();
+  if (lastCol < 1) return [];
+  return sheet.getRange(1,1,1,lastCol).getDisplayValues()[0].map(function(v){return String(v).trim();});
+}
+
+function rtEnsureHeaders_(sheetName) {
+  const sheet = rtSheet_(sheetName);
+  const expected = SMART_RT_CONFIG.sheets[sheetName] || [];
+  let headers = rtHeaders_(sheet);
+  if (!headers.length && expected.length) {
+    sheet.getRange(1,1,1,expected.length).setValues([expected]);
+    sheet.setFrozenRows(1);
+    return expected.slice();
+  }
+  const missing = expected.filter(function(h){return headers.indexOf(h) === -1;});
+  if (missing.length) {
+    sheet.getRange(1,headers.length+1,1,missing.length).setValues([missing])
+      .setFontWeight('bold').setBackground('#171d26').setFontColor('#e4c98f');
+    headers = headers.concat(missing);
+  }
+  return headers;
+}
+
+function migrasiSmartRT_() {
+  const ss = getDatabase_();
+  const report = {};
+  Object.keys(SMART_RT_CONFIG.sheets).forEach(function(name) {
+    if (!ss.getSheetByName(name)) {
+      // Sheet yang tidak ada dibuat kosong, sheet lama tidak disentuh.
+      const sh = ss.insertSheet(name);
+      const h = SMART_RT_CONFIG.sheets[name];
+      sh.getRange(1,1,1,h.length).setValues([h]).setFontWeight('bold').setBackground('#171d26').setFontColor('#e4c98f');
+      sh.setFrozenRows(1);
+      report[name] = 'sheet baru';
+    } else {
+      const before = rtHeaders_(ss.getSheetByName(name));
+      const after = rtEnsureHeaders_(name);
+      report[name] = {kolomSebelum:before.length,kolomSesudah:after.length,ditambahkan:after.filter(function(h){return before.indexOf(h)===-1;})};
+    }
+  });
+  Logger.log(JSON.stringify(report,null,2));
+  return report;
+}
+
+function setupKeamananSmartRT_() {
+  const headers = rtEnsureHeaders_('PENGGUNA');
+  Logger.log('Kolom keamanan tersedia: ' + headers.join(', '));
+  return headers;
+}
+
+/* =========================
+   PASSWORD DAN SESI
+   Password lama SHA-256 tetap didukung. Login sukses akan migrasi hash ke iterasi SHA-256.
+========================= */
+function hashPassword_(password,salt) {
+  const bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,String(salt)+String(password),Utilities.Charset.UTF_8);
+  return Utilities.base64Encode(bytes);
+}
+
+function hashPasswordV2_(password,salt) {
+  let bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,String(salt)+'|'+String(password),Utilities.Charset.UTF_8);
+  for (let i=0;i<12000;i++) bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,bytes);
+  return Utilities.base64Encode(bytes);
+}
+
+function verifyPassword_(password,row,ix) {
+  const salt = String(row[ix.PasswordSalt] || '');
+  const expected = String(row[ix.PasswordHash] || '');
+  if (!salt || !expected) return {ok:false,legacy:false};
+  const algo = ix.PasswordAlgo >= 0 ? String(row[ix.PasswordAlgo] || '') : '';
+  if (algo === 'SHA256_ITER_12000') return {ok:hashPasswordV2_(password,salt) === expected,legacy:false};
+  return {ok:hashPassword_(password,salt) === expected,legacy:true};
+}
+
+function buatAdminPertama_() {
+  const props = PropertiesService.getScriptProperties();
+  const email = String(props.getProperty('BOOTSTRAP_EMAIL') || '').trim().toLowerCase();
+  const nama = String(props.getProperty('BOOTSTRAP_NAME') || '').trim();
+  const password = String(props.getProperty('BOOTSTRAP_PASSWORD') || '');
+  if (!email || !nama || password.length < 12) throw new Error('Isi BOOTSTRAP_EMAIL, BOOTSTRAP_NAME, dan BOOTSTRAP_PASSWORD minimal 12 karakter.');
+  setupKeamananSmartRT_();
+  const sheet = rtSheet_('PENGGUNA');
+  const headers = rtHeaders_(sheet);
+  const data = sheet.getDataRange().getValues();
+  const ix = {}; headers.forEach(function(h,i){ix[h]=i;});
+  for (let i=1;i<data.length;i++) {
+    if (String(data[i][ix.Email]||'').toLowerCase().trim()===email || String(data[i][ix.Role]||'').toLowerCase()==='super_admin') {
+      throw new Error('Email atau akun Super Admin sudah terdaftar. Fungsi bootstrap tidak boleh dijalankan ulang.');
+    }
+  }
+  const salt = Utilities.getUuid();
+  const obj = {UserID:Utilities.getUuid(),Email:email,Nama:nama,Role:'super_admin',Status:'aktif',TanggalDaftar:new Date(),PasswordHash:hashPasswordV2_(password,salt),PasswordSalt:salt,DibuatPada:new Date(),PasswordAlgo:'SHA256_ITER_12000'};
+  sheet.appendRow(headers.map(function(h){return obj[h] === undefined ? '' : obj[h];}));
+  props.deleteProperty('BOOTSTRAP_PASSWORD'); props.deleteProperty('BOOTSTRAP_EMAIL'); props.deleteProperty('BOOTSTRAP_NAME');
+  Logger.log('Akun Super Admin pertama berhasil dibuat: '+email);
+  return {success:true,email:email};
+}
+
+function rtRecordLoginFailure_(email) {
+  const cache = CacheService.getScriptCache();
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,String(email).toLowerCase().trim(),Utilities.Charset.UTF_8);
+  const key = 'LOGIN_FAIL_' + Utilities.base64EncodeWebSafe(digest).replace(/=+$/,'').slice(0,80);
+  const count = Number(cache.get(key) || 0) + 1;
+  cache.put(key,String(count),900);
+  if (count >= 8) throw new Error('Terlalu banyak percobaan login. Akun sementara dibatasi selama 15 menit.');
+}
+
+function loginSmartRT(email,password) {
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  const secret = String(password || '');
+  if (!normalizedEmail || !secret) throw new Error('Email dan kata sandi wajib diisi.');
+  if (normalizedEmail.length > 160 || secret.length > 256) throw new Error('Email atau kata sandi tidak valid.');
+
+  const cache = CacheService.getScriptCache();
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,normalizedEmail,Utilities.Charset.UTF_8);
+  const failKey = 'LOGIN_FAIL_' + Utilities.base64EncodeWebSafe(digest).replace(/=+$/,'').slice(0,80);
+  if (Number(cache.get(failKey) || 0) >= 8) throw new Error('Terlalu banyak percobaan login. Coba kembali setelah 15 menit.');
+
+  const sheet = rtSheet_('PENGGUNA');
+  const headers = rtEnsureHeaders_('PENGGUNA');
+  const data = sheet.getDataRange().getValues();
+  const ix = {}; headers.forEach(function(h,i){ix[h]=i;});
+  let matched = false;
+  for (let i=1;i<data.length;i++) {
+    const row = data[i];
+    if (String(row[ix.Email] || '').trim().toLowerCase() !== normalizedEmail) continue;
+    matched = true;
+    if (String(row[ix.Status] || '').toLowerCase() !== 'aktif') throw new Error('Akun tidak aktif. Hubungi pengurus RT.');
+    const check = verifyPassword_(secret,row,ix);
+    if (!check.ok) break;
+
+    cache.remove(failKey);
+    if (check.legacy) {
+      const salt = Utilities.getUuid();
+      sheet.getRange(i+1,ix.PasswordSalt+1).setValue(salt);
+      sheet.getRange(i+1,ix.PasswordHash+1).setValue(hashPasswordV2_(secret,salt));
+      if (ix.PasswordAlgo >= 0) sheet.getRange(i+1,ix.PasswordAlgo+1).setValue('SHA256_ITER_12000');
+    }
+    const token = Utilities.getUuid()+Utilities.getUuid();
+    const session = {
+      userId:String(row[ix.UserID] || ''),email:normalizedEmail,nama:String(row[ix.Nama] || ''),
+      role:String(row[ix.Role] || 'warga'),wargaId:String(row[ix.WargaID] || '')
+    };
+    cache.put('SESSION_'+token,JSON.stringify(session),7200);
+    if (ix.TerakhirLogin >= 0) sheet.getRange(i+1,ix.TerakhirLogin+1).setValue(new Date());
+    rtLog_(session,'Login','Pengguna masuk ke aplikasi');
+    return {success:true,token:token,user:session};
+  }
+  rtRecordLoginFailure_(normalizedEmail);
+  throw new Error('Email atau kata sandi salah.');
+}
+
+function getSesiSmartRT(token) {
+  if (!token || String(token).length < 30 || String(token).length > 150) throw new Error('Sesi tidak ditemukan. Silakan login kembali.');
+  const raw = CacheService.getScriptCache().get('SESSION_'+token);
+  if (!raw) throw new Error('Sesi berakhir. Silakan login kembali.');
+  const user = JSON.parse(raw);
+  if (!user || !user.userId || !user.role) throw new Error('Sesi tidak valid.');
+  return user;
+}
+
+function logoutSmartRT(token) {
+  if (token) {
+    try { const user = getSesiSmartRT(token); rtLog_(user,'Logout','Pengguna keluar dari aplikasi'); } catch(e) {}
+    CacheService.getScriptCache().remove('SESSION_'+token);
+  }
+  return {success:true};
+}
+
+function wajibIzin_(token,permission) {
+  const user = getSesiSmartRT(token);
+  const permissions = SMART_RT_PERMISSIONS[user.role] || [];
+  if (user.role !== 'super_admin' && !permissions.includes('*') && !permissions.includes(permission)) throw new Error('Anda tidak memiliki izin untuk tindakan ini.');
+  return user;
+}
+
+function rtAdmin_(token) {
+  const user = getSesiSmartRT(token);
+  if (user.role !== 'super_admin') throw new Error('Fitur ini khusus Super Admin.');
+  return user;
+}
+
+function rtCan_(token,permission) { return wajibIzin_(token,permission); }
+
+/* =========================
+   UTILITAS DATA DAN LOG
+========================= */
+function rtLog_(user,activity,detail) {
+  try {
+    const sheet = rtSheet_('LOG_AKTIVITAS');
+    const headers = rtEnsureHeaders_('LOG_AKTIVITAS');
+    const item = {LogID:Utilities.getUuid(),UserID:user && user.userId ? user.userId : '',Aktivitas:String(activity||'').slice(0,100),Keterangan:String(detail||'').slice(0,500),Tanggal:new Date()};
+    sheet.appendRow(headers.map(function(h){return item[h] === undefined ? '' : item[h];}));
+  } catch(err) { console.error('Log aktivitas gagal: '+err.message); }
+}
+
+function rtIndex_(headers) { const out={}; headers.forEach(function(h,i){out[h]=i;}); return out; }
+function rtText_(value,max) {
+  const s = String(value == null ? '' : value).trim().slice(0,max || 2000);
+  return /^[=+@]/.test(s) ? "'"+s : s;
+}
+function rtRows_(sheet,headers) {
+  const last = sheet.getLastRow();
+  if (last < 2) return [];
+  const vals = sheet.getRange(2,1,last-1,headers.length).getDisplayValues();
+  return vals.map(function(row,i){const obj={_row:i+2};headers.forEach(function(h,j){obj[h]=row[j] === undefined ? '' : row[j];});return obj;})
+    .filter(function(obj){return headers.some(function(h){return String(obj[h]||'').trim()!=='';});});
+}
+function rtFindWarga_(wargaId) {
+  if (!wargaId) return null;
+  const sh = rtSheet_('WARGA'); const h = rtEnsureHeaders_('WARGA'); const rows = rtRows_(sh,h);
+  for (let i=0;i<rows.length;i++) if (String(rows[i].WargaID)===String(wargaId)) return rows[i];
+  return null;
+}
+function rtDate_(value,endOfDay) {
+  if (!value) return null;
+  if (value instanceof Date) return value;
+  const s = String(value).trim();
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) return new Date(Number(m[1]),Number(m[2])-1,Number(m[3]),endOfDay?23:0,endOfDay?59:0,endOfDay?59:0);
+  const local = s.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})$/);
+  if (local) return new Date(Number(local[3]),Number(local[2])-1,Number(local[1]),endOfDay?23:0,endOfDay?59:0,endOfDay?59:0);
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? null : d;
+}
+function rtHasPermission_(user,permission) {
+  const p = SMART_RT_PERMISSIONS[user.role] || [];
+  return user.role === 'super_admin' || p.includes('*') || p.includes(permission);
+}
+
+/* =========================
+   DASHBOARD
+========================= */
+function dashboardSmartRT(token) {
+  const user = getSesiSmartRT(token);
+  const settingSheet = rtSheet_('PENGATURAN');
+  const settingValues = settingSheet.getDataRange().getDisplayValues();
+  const cfg = {};
+  settingValues.slice(1).forEach(function(row){if(row[0])cfg[row[0]]=row[1];});
+
+  const wargaSheet=rtSheet_('WARGA'), suratSheet=rtSheet_('PENGAJUAN_SURAT'), aduanSheet=rtSheet_('PENGADUAN'), kegiatanSheet=rtSheet_('KEGIATAN');
+  const wargaH=rtEnsureHeaders_('WARGA'), suratH=rtEnsureHeaders_('PENGAJUAN_SURAT'), aduanH=rtEnsureHeaders_('PENGADUAN'), kegiatanH=rtEnsureHeaders_('KEGIATAN');
+  const warga=rtRows_(wargaSheet,wargaH),surat=rtRows_(suratSheet,suratH),aduan=rtRows_(aduanSheet,aduanH),kegiatan=rtRows_(kegiatanSheet,kegiatanH);
+  const recent = rtHasPermission_(user,'laporan.read') ? rtGetRecentActivity_(6,user.role==='super_admin') : [];
+  return {
+    success:true,user:user,
+    wilayah:{nama:cfg.NAMA_RT||'RT 32 / RW 07',kelurahan:cfg.KELURAHAN||'Kricak',kota:cfg.KOTA||'Yogyakarta'},
+    modules:Object.keys(RT_MODULES),
+    stats:{
+      warga:warga.length,
+      pengajuan:surat.filter(function(r){return !['selesai','ditolak','batal'].includes(String(r.Status||'').toLowerCase());}).length,
+      aduan:aduan.filter(function(r){return !['selesai','ditolak','batal'].includes(String(r.Status||'').toLowerCase());}).length,
+      kegiatan:kegiatan.length
+    },
+    recent:recent,
+    publicKas:PropertiesService.getScriptProperties().getProperty('PUBLIC_KAS') === 'true'
+  };
+}
+
+function rtGetRecentActivity_(limit,includeDetails) {
+  const sh=rtSheet_('LOG_AKTIVITAS');const h=rtEnsureHeaders_('LOG_AKTIVITAS');
+  const rows=rtRows_(sh,h).slice(-Math.max(1,Math.min(Number(limit)||6,20))).reverse();
+  return rows.map(function(r){return {aktivitas:r.Aktivitas||'Aktivitas',keterangan:includeDetails?(r.Keterangan||''):'',tanggal:r.Tanggal||''};});
+}
+function rtGetRecentActivity(token) { const user=wajibIzin_(token,'laporan.read'); return {success:true,rows:rtGetRecentActivity_(12,user.role==='super_admin')}; }
+
+/* =========================
+   KAS PUBLIK
+========================= */
+function getPublicKas() {
+  const enabled = PropertiesService.getScriptProperties().getProperty('PUBLIC_KAS') === 'true';
+  if (!enabled) return {success:true,publik:false,saldo:0,totalMasuk:0,totalKeluar:0,transaksi:[],updatedAt:new Date().toISOString()};
+  const sh=rtSheet_('KAS');const h=rtEnsureHeaders_('KAS');const ix=rtIndex_(h);const raw=sh.getDataRange().getValues();
+  let masuk=0,keluar=0;const out=[];
+  raw.slice(1).forEach(function(row){
+    const id=row[ix.TransaksiID];if(!id)return;
+    const status=String(row[ix.Status]||'').toLowerCase().trim();
+    if(!['disetujui','approved'].includes(status))return;
+    let amount;
+    const rawAmount=row[ix.Nominal];
+    if(typeof rawAmount==='number')amount=rawAmount;
+    else {
+      let numeric=String(rawAmount||'').trim().replace(/[^0-9,.-]/g,'');
+      if(/^\d{1,3}(\.\d{3})+$/.test(numeric))numeric=numeric.replace(/\./g,'');
+      else if(/^\d{1,3}(,\d{3})+$/.test(numeric))numeric=numeric.replace(/,/g,'');
+      else numeric=numeric.replace(/,/g,'.');
+      amount=Number(numeric);
+    }
+    if(!Number.isFinite(amount)||amount<=0)return;
+    const type=String(row[ix.Jenis]||'').toLowerCase();
+    if(type==='masuk'||type.includes('masuk'))masuk+=amount;
+    else if(type==='keluar'||type.includes('keluar'))keluar+=amount;
+    else return;
+    const dateValue=row[ix.Tanggal];
+    const date=dateValue instanceof Date?Utilities.formatDate(dateValue,'Asia/Jakarta','dd/MM/yyyy'):String(dateValue||'');
+    const note=String((ix.KeteranganPublik>=0?row[ix.KeteranganPublik]:'')||row[ix.Kategori]||'Transaksi kas').trim();
+    out.push({tanggal:date,jenis:type.includes('masuk')?'Masuk':'Keluar',keterangan:note,nominal:amount});
+  });
+  return {success:true,publik:true,saldo:masuk-keluar,totalMasuk:masuk,totalKeluar:keluar,transaksi:out.slice(-8).reverse(),updatedAt:new Date().toISOString()};
+}
+
+/* =========================
+   DATA MODUL UMUM
+========================= */
+function rtList(token,key,query) {
+  const mod=RT_MODULES[key];if(!mod)throw new Error('Kode modul tidak dikenal: '+key);
+  const user=rtCan_(token,mod.read);const sh=rtSheet_(mod.sheet);const h=rtEnsureHeaders_(mod.sheet);
+  let rows=rtRows_(sh,h);
+  if(user.role==='warga') {
+    const publicModules=['community','umkm','democracy'];
+    if(!publicModules.includes(key)) rows=user.wargaId?rows.filter(function(r){return String(r.WargaID||'')===String(user.wargaId);}):[];
+    if(key==='democracy') rows=rows.filter(function(r){return ['aktif','terbit','published','selesai','closed'].includes(String(r.Status||'').toLowerCase());});
+    if(key==='community') rows=rows.filter(function(r){return !['draft','batal','ditolak','nonaktif'].includes(String(r.Status||'').toLowerCase());});
+    if(key==='umkm') rows=rows.filter(function(r){return !['draft','batal','ditolak','nonaktif'].includes(String(r.Status||'').toLowerCase());});
+  }
+  if(key==='monitoring'&&user.role!=='super_admin') rows=rows.map(function(r){r.Keterangan='';return r;});
+  const q=String(query||'').trim().toLowerCase();
+  if(q) rows=rows.filter(function(r){return h.some(function(col){return String(r[col]||'').toLowerCase().includes(q);});});
+  return {success:true,headers:h,rows:rows};
+}
+
+function rtSave(token,key,payload) {
+  const mod=RT_MODULES[key];if(!mod)throw new Error('Kode modul tidak dikenal: '+key);
+  const user=getSesiSmartRT(token);
+  if(key==='monitoring')throw new Error('E-Monitoring bersifat baca-saja. Log dibuat otomatis oleh sistem.');
+  if(!payload||typeof payload!=='object'||Array.isArray(payload))throw new Error('Data formulir tidak valid.');
+  const sh=rtSheet_(mod.sheet);const h=rtEnsureHeaders_(mod.sheet);const ix=rtIndex_(h);const idCol=ix[mod.id];
+  if(idCol===undefined)throw new Error('Kolom ID '+mod.id+' tidak tersedia.');
+  const lock=LockService.getScriptLock();lock.waitLock(20000);
+  try {
+    let id=String(payload[mod.id]||'').trim();
+    rtCan_(token,id?mod.update:mod.create);
+    const citizenFields={service:['JenisSurat','Keperluan'],security:['Lokasi','Keterangan'],environment:['JenisLaporan','Keterangan'],complaint:['Judul','Isi']};
+    if(user.role==='warga') {
+      if(id)throw new Error('Warga hanya dapat membuat pengajuan baru.');
+      if(!user.wargaId)throw new Error('Akun belum terhubung ke data kependudukan. Hubungi pengurus RT.');
+      const allowed=citizenFields[key]||[];const clean={};
+      allowed.forEach(function(field){if(Object.prototype.hasOwnProperty.call(payload,field))clean[field]=payload[field];});
+      payload=clean;payload.WargaID=user.wargaId;payload.Status='Menunggu';
+      if(key==='security') {
+        const warga=rtFindWarga_(user.wargaId);
+        if(warga){payload.Nama=warga.Nama||user.nama;payload.NoHP=warga.NoHP||'';}
+      }
+    }
+    let rowNumber=0;
+    if(id) {
+      const data=sh.getRange(2,idCol+1,Math.max(0,sh.getLastRow()-1),1).getDisplayValues();
+      for(let i=0;i<data.length;i++)if(String(data[i][0]).trim()===id){rowNumber=i+2;break;}
+      if(!rowNumber)throw new Error('Data yang akan diedit tidak ditemukan. Muat ulang halaman.');
+    } else id=Utilities.getUuid();
+
+    const old=rowNumber?sh.getRange(rowNumber,1,1,h.length).getValues()[0]:new Array(h.length).fill('');
+    const required={demografi:['Nama'],service:['JenisSurat','Keperluan'],security:['Lokasi'],environment:['JenisLaporan','Keterangan'],complaint:['Judul','Isi'],community:['NamaKegiatan'],umkm:['NamaUsaha','Pemilik'],democracy:['Judul','Pertanyaan','Opsi']};
+    (required[key]||[]).forEach(function(field){if(!String(payload[field]||'').trim())throw new Error(field+' wajib diisi.');});
+    if(key==='finance') {
+      const amount=Number(String(payload.Nominal||'').replace(/\s/g,''));
+      if(!Number.isFinite(amount)||amount<=0)throw new Error('Nominal harus berupa angka lebih besar dari nol.');
+      if(!['masuk','keluar'].includes(String(payload.Jenis||'').toLowerCase()))throw new Error('Jenis transaksi harus Masuk atau Keluar.');
+      if(!String(payload.Kategori||'').trim())throw new Error('Kategori transaksi wajib diisi.');
+      if(rowNumber && user.role!=='super_admin' && !['','menunggu','pending'].includes(String(old[ix.Status]||'').toLowerCase())) {
+        throw new Error('Transaksi yang sudah diperiksa tidak dapat diubah oleh Bendahara. Hubungi Ketua RT untuk koreksi.');
+      }
+      // Setiap koreksi mengembalikan transaksi ke antrean pemeriksaan.
+      payload.Status='Menunggu';
+      payload.DiperiksaOleh='';
+      payload.DiperiksaPada='';
+      payload.Nominal=amount;
+      payload.Petugas=payload.Petugas||user.nama;
+    }
+    if(key==='democracy') {
+      const choices=String(payload.Opsi||'').split('|').map(function(s){return s.trim();}).filter(Boolean);
+      if(choices.length<2||choices.length>8)throw new Error('Polling harus memiliki 2 sampai 8 pilihan, pisahkan dengan tanda |.');
+      if(new Set(choices.map(function(x){return x.toLowerCase();})).size!==choices.length)throw new Error('Pilihan polling tidak boleh duplikat.');
+      const start=rtDate_(payload.TanggalMulai,false),end=rtDate_(payload.TanggalSelesai,true);
+      if(!start||!end)throw new Error('Tanggal mulai dan tanggal selesai polling wajib diisi.');
+      if(start>end)throw new Error('Tanggal akhir polling harus sama atau setelah tanggal mulai.');
+      const pollStatus=String(payload.Status||'Aktif').toLowerCase();
+      if(!['aktif','selesai','batal'].includes(pollStatus))throw new Error('Status polling hanya boleh Aktif, Selesai, atau Batal.');
+      if(!rowNumber&&!payload.Status)payload.Status='Aktif';
+    }
+    const output=h.map(function(col,i){
+      if(col===mod.id)return id;
+      if(rowNumber&&col==='WargaID')return old[i];
+      if(Object.prototype.hasOwnProperty.call(payload,col)) {
+        let v=payload[col];
+        if(typeof v==='string')v=rtText_(v, col==='Isi'||col==='Deskripsi'||col==='Keterangan'?4000:1000);
+        return v;
+      }
+      return old[i]===undefined?'':old[i];
+    });
+    ['Tanggal','TanggalInput','TanggalPengajuan'].forEach(function(field){const i=h.indexOf(field);if(i>=0&&!output[i])output[i]=new Date();});
+    if(rowNumber)sh.getRange(rowNumber,1,1,h.length).setValues([output]);else sh.appendRow(output);
+    rtLog_(user,(rowNumber?'Edit ':'Tambah ')+mod.title,mod.id+': '+id);
+    SpreadsheetApp.flush();
+    return {success:true,message:rowNumber?'Perubahan berhasil disimpan.':'Data baru berhasil ditambahkan.',id:id,action:rowNumber?'update':'insert'};
+  } finally {lock.releaseLock();}
+}
+
+function rtApproveFinance(token,transactionId,nextStatus) {
+  const user=getSesiSmartRT(token);
+  if(user.role!=='super_admin' && user.role!=='ketua_rt') throw new Error('Persetujuan transaksi hanya dapat dilakukan Ketua RT atau Super Admin.');
+  const status=String(nextStatus||'').trim().toLowerCase();
+  const mapped=status==='disetujui'?'Disetujui':status==='ditolak'?'Ditolak':'';
+  if(!mapped) throw new Error('Status pemeriksaan tidak valid.');
+  const sh=rtSheet_('KAS'),h=rtEnsureHeaders_('KAS'),ix=rtIndex_(h);
+  const idCol=ix.TransaksiID,statusCol=ix.Status;
+  const lock=LockService.getScriptLock();lock.waitLock(20000);
+  try {
+    const last=sh.getLastRow();if(last<2)throw new Error('Belum ada transaksi kas.');
+    const ids=sh.getRange(2,idCol+1,last-1,1).getDisplayValues();
+    let rowNumber=0;
+    for(let i=0;i<ids.length;i++)if(String(ids[i][0]).trim()===String(transactionId).trim()){rowNumber=i+2;break;}
+    if(!rowNumber)throw new Error('Transaksi tidak ditemukan.');
+    const current=String(sh.getRange(rowNumber,statusCol+1).getDisplayValues()[0][0]||'').trim().toLowerCase();
+    if(!['','menunggu','pending'].includes(current))throw new Error('Transaksi ini sudah pernah diperiksa.');
+    sh.getRange(rowNumber,statusCol+1).setValue(mapped);
+    if(ix.DiperiksaOleh!==undefined)sh.getRange(rowNumber,ix.DiperiksaOleh+1).setValue(user.nama||user.email);
+    if(ix.DiperiksaPada!==undefined)sh.getRange(rowNumber,ix.DiperiksaPada+1).setValue(new Date());
+    rtLog_(user,(mapped==='Disetujui'?'Setujui':'Tolak')+' transaksi kas','TransaksiID: '+transactionId);
+    SpreadsheetApp.flush();
+    return {success:true,message:mapped==='Disetujui'?'Transaksi disetujui dan dapat tampil di kas publik.':'Transaksi ditolak dan tidak tampil di kas publik.'};
+  } finally {lock.releaseLock();}
+}
+
+function rtDelete(token,key,id) {
+  const user=rtAdmin_(token);const mod=RT_MODULES[key];if(!mod)throw new Error('Kode modul tidak dikenal: '+key);
+  if(key==='finance')throw new Error('Transaksi kas tidak dihapus demi jejak audit. Catat transaksi koreksi atau pembalik sebagai gantinya.');
+  const sh=rtSheet_(mod.sheet);const h=rtEnsureHeaders_(mod.sheet);const col=h.indexOf(mod.id);if(col<0)throw new Error('Kolom ID tidak ditemukan.');
+  const lock=LockService.getScriptLock();lock.waitLock(20000);
+  try {
+    const last=sh.getLastRow();if(last<2)throw new Error('Belum ada data.');
+    const ids=sh.getRange(2,col+1,last-1,1).getDisplayValues();
+    for(let i=0;i<ids.length;i++)if(String(ids[i][0]).trim()===String(id).trim()) {
+      if(key==='monitoring')throw new Error('Log aktivitas tidak dapat dihapus melalui aplikasi.');
+      sh.deleteRow(i+2);rtLog_(user,'Hapus '+mod.title,mod.id+': '+id);return {success:true,message:'Data berhasil dihapus.'};
+    }
+    throw new Error('Data tidak ditemukan.');
+  } finally {lock.releaseLock();}
+}
+
+/* =========================
+   PENGUMUMAN E-COMMUNITY
+========================= */
+function rtGetAnnouncements(token) {
+  rtCan_(token,'pengumuman.read');
+  const sh=rtSheet_('PENGUMUMAN');const h=rtEnsureHeaders_('PENGUMUMAN');
+  const rows=rtRows_(sh,h).filter(function(r){return ['terbit','aktif','published'].includes(String(r.Status||'').toLowerCase());}).reverse();
+  return {success:true,rows:rows.slice(0,15).map(function(r){return {id:r.PengumumanID,judul:r.Judul,isi:r.Isi,pembuat:r.Pembuat,tanggal:r.Tanggal};})};
+}
+function rtSaveAnnouncement(token,payload) {
+  const user=rtCan_(token,'pengumuman.write');const p=payload||{};
+  const judul=rtText_(p.judul,140),isi=rtText_(p.isi,4000);
+  if(!judul||!isi)throw new Error('Judul dan isi pengumuman wajib diisi.');
+  const sh=rtSheet_('PENGUMUMAN');const h=rtEnsureHeaders_('PENGUMUMAN');
+  const obj={PengumumanID:Utilities.getUuid(),Judul:judul,Isi:isi,Pembuat:user.nama,Tanggal:new Date(),Status:p.status==='Draft'?'Draft':'Terbit'};
+  sh.appendRow(h.map(function(col){return obj[col]===undefined?'':obj[col];}));
+  rtLog_(user,'Terbitkan pengumuman',judul);
+  return {success:true,message:'Pengumuman berhasil disimpan.'};
+}
+
+/* =========================
+   E-DEMOCRACY: POLLING DAN VOTING
+========================= */
+function rtGetPolls(token) {
+  const user=rtCan_(token,'polling.read');
+  const sh=rtSheet_('DEMOKRASI');const h=rtEnsureHeaders_('DEMOKRASI');const polls=rtRows_(sh,h).reverse();
+  const voteSheet=rtSheet_('SUARA_POLLING');const vh=rtEnsureHeaders_('SUARA_POLLING');const votes=rtRows_(voteSheet,vh);
+  const now=new Date();
+  const result=polls.filter(function(p){
+    if(user.role!=='warga')return true;
+    return ['aktif','terbit','published','selesai','closed'].includes(String(p.Status||'').toLowerCase());
+  }).map(function(p){
+    const opts=String(p.Opsi||'').split('|').map(function(s){return s.trim();}).filter(Boolean);
+    const counts={};opts.forEach(function(o){counts[o]=0;});
+    let total=0,hasVoted=false;
+    votes.forEach(function(v){if(String(v.PollingID)===String(p.PollingID)){if(counts[v.Pilihan]!==undefined)counts[v.Pilihan]++;total++;if(user.wargaId&&String(v.WargaID)===String(user.wargaId))hasVoted=true;}});
+    const start=rtDate_(p.TanggalMulai,false),end=rtDate_(p.TanggalSelesai,true);
+    const open=(!start||now>=start)&&(!end||now<=end)&&['aktif','terbit','published',''].includes(String(p.Status||'').toLowerCase());
+    const reveal = user.role !== 'warga' || !open;
+    return {id:p.PollingID,judul:p.Judul,pertanyaan:p.Pertanyaan,opsi:opts,hasil:reveal?counts:{},total:reveal?total:null,sudahMemilih:hasVoted,bisaMemilih:!!user.wargaId,aktif:open,tanggalMulai:p.TanggalMulai,tanggalSelesai:p.TanggalSelesai,status:p.Status};
+  });
+  return {success:true,rows:result};
+}
+
+function rtCastVote(token,pollingId,choice) {
+  const user=rtCan_(token,'polling.vote');
+  if(!user.wargaId)throw new Error('Akun belum ditautkan ke data warga. Hubungi pengurus RT.');
+  const selected=String(choice||'').trim();if(!selected)throw new Error('Pilih salah satu opsi terlebih dahulu.');
+  const lock=LockService.getScriptLock();lock.waitLock(20000);
+  try {
+    const pSheet=rtSheet_('DEMOKRASI');const ph=rtEnsureHeaders_('DEMOKRASI');const pi=rtIndex_(ph);const polls=rtRows_(pSheet,ph);
+    const poll=polls.find(function(p){return String(p.PollingID)===String(pollingId);});
+    if(!poll)throw new Error('Polling tidak ditemukan.');
+    if(!['aktif','terbit','published',''].includes(String(poll.Status||'').toLowerCase()))throw new Error('Polling sedang tidak dibuka.');
+    const now=new Date(),start=rtDate_(poll.TanggalMulai,false),end=rtDate_(poll.TanggalSelesai,true);
+    if(start&&now<start)throw new Error('Polling belum dimulai.');
+    if(end&&now>end)throw new Error('Masa polling sudah berakhir.');
+    const options=String(poll.Opsi||'').split('|').map(function(s){return s.trim();}).filter(Boolean);
+    if(options.indexOf(selected)<0)throw new Error('Pilihan tidak valid. Muat ulang halaman.');
+    const vSheet=rtSheet_('SUARA_POLLING');const vh=rtEnsureHeaders_('SUARA_POLLING');const votes=rtRows_(vSheet,vh);
+    if(votes.some(function(v){return String(v.PollingID)===String(pollingId)&&String(v.WargaID)===String(user.wargaId);}))throw new Error('Satu akun warga hanya dapat memberikan satu suara untuk polling ini.');
+    const obj={VoteID:Utilities.getUuid(),PollingID:String(pollingId),WargaID:String(user.wargaId),Pilihan:selected,Tanggal:new Date()};
+    vSheet.appendRow(vh.map(function(col){return obj[col]===undefined?'':obj[col];}));
+    rtLog_(user,'Memberikan suara polling',String(poll.Judul||pollingId));
+    return {success:true,message:'Suara berhasil direkam.'};
+  } finally {lock.releaseLock();}
+}
+
+/* =========================
+   MANAJEMEN AKUN
+========================= */
+function rtUsers(token) {
+  rtAdmin_(token);const sh=rtSheet_('PENGGUNA');const h=rtEnsureHeaders_('PENGGUNA');
+  const rows=rtRows_(sh,h).map(function(r){
+    return {UserID:r.UserID,Email:r.Email,Nama:r.Nama,NoHP:r.NoHP,WargaID:r.WargaID,Role:r.Role,Status:r.Status,TanggalDaftar:r.TanggalDaftar,TerakhirLogin:r.TerakhirLogin};
+  });
+  return {success:true,rows:rows};
+}
+
+function rtSaveUser(token,payload) {
+  const actor=rtAdmin_(token);const p=payload||{};
+  const email=String(p.email||'').trim().toLowerCase(),nama=rtText_(p.nama,120),role=String(p.role||'warga');
+  const phone=rtText_(p.noHp,30),wargaId=String(p.wargaId||'').trim(),status=p.status==='nonaktif'?'nonaktif':'aktif',password=String(p.password||'');
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||!nama||SMART_RT_ROLES.indexOf(role)<0)throw new Error('Nama, email, atau role tidak valid.');
+  if(role==='super_admin' && email!==actor.email)throw new Error('Akun Super Admin tambahan tidak dapat dibuat melalui formulir ini.');
+  if(role==='warga' && (!wargaId||!rtFindWarga_(wargaId)))throw new Error('Akun warga wajib ditautkan ke satu data pada E-Demografi.');
+  const sh=rtSheet_('PENGGUNA');const h=rtEnsureHeaders_('PENGGUNA');const ix=rtIndex_(h);const rows=sh.getDataRange().getValues();
+  const userId=String(p.userId||'').trim();let rowNumber=0;
+  for(let i=1;i<rows.length;i++) {
+    const rowUserId=String(rows[i][ix.UserID]||'');
+    const sameEmail=String(rows[i][ix.Email]||'').trim().toLowerCase()===email;
+    if(userId&&rowUserId===userId)rowNumber=i+1;
+    if(sameEmail&&(!userId||rowUserId!==userId))throw new Error('Email sudah digunakan akun lain.');
+  }
+  if(role==='warga') {
+    for(let i=1;i<rows.length;i++) {
+      const sameWarga=String(rows[i][ix.WargaID]||'')===wargaId;
+      const sameAccount=rowNumber&&i===rowNumber-1;
+      if(sameWarga&&!sameAccount&&String(rows[i][ix.Role]||'')==='warga'&&String(rows[i][ix.Status]||'').toLowerCase()==='aktif')throw new Error('Data warga ini sudah memiliki akun aktif. Perbarui akun yang sudah ada.');
+    }
+  }
+  if(userId&&!rowNumber)throw new Error('Akun yang akan diperbarui tidak ditemukan.');
+  const old=rowNumber?rows[rowNumber-1]:new Array(h.length).fill('');
+  if(rowNumber&&String(old[ix.Role])==='super_admin' && (role!=='super_admin'||status!=='aktif'))throw new Error('Akun Super Admin utama tidak dapat dinonaktifkan atau diturunkan rolenya dari menu ini.');
+  if(!rowNumber && role==='super_admin')throw new Error('Gunakan proses bootstrap hanya untuk instalasi pertama.');
+  if(password && password.length<12)throw new Error('Kata sandi minimal 12 karakter.');
+  if(!rowNumber&&!password)throw new Error('Kata sandi awal wajib diisi minimal 12 karakter.');
+  const obj={UserID:rowNumber?old[ix.UserID]:Utilities.getUuid(),Email:email,Nama:nama,NoHP:phone,WargaID:wargaId,Role:role,Status:status,TanggalDaftar:rowNumber?old[ix.TanggalDaftar]:new Date()};
+  if(password){const salt=Utilities.getUuid();obj.PasswordSalt=salt;obj.PasswordHash=hashPasswordV2_(password,salt);obj.PasswordAlgo='SHA256_ITER_12000';obj.DibuatPada=new Date();}
+  const output=h.map(function(col,i){return obj[col]!==undefined?obj[col]:(old[i]===undefined?'':old[i]);});
+  const lock=LockService.getScriptLock();lock.waitLock(20000);
+  try {
+    // Periksa ulang duplikasi email di dalam lock sebelum tulis.
+    const latest=sh.getDataRange().getValues();
+    for(let j=1;j<latest.length;j++) {
+      const sameEmail=String(latest[j][ix.Email]||'').trim().toLowerCase()===email;
+      const sameTarget=rowNumber&&String(latest[j][ix.UserID])===String(obj.UserID);
+      if(sameEmail&&!sameTarget)throw new Error('Email sudah digunakan akun lain.');
+      if(role==='warga' && wargaId && !sameTarget && String(latest[j][ix.WargaID]||'')===wargaId && String(latest[j][ix.Role]||'')==='warga' && String(latest[j][ix.Status]||'').toLowerCase()==='aktif') {
+        throw new Error('Data warga ini sudah memiliki akun aktif. Perbarui akun yang sudah ada.');
+      }
+    }
+    if(rowNumber)sh.getRange(rowNumber,1,1,h.length).setValues([output]);else sh.appendRow(output);
+  } finally {lock.releaseLock();}
+  rtLog_(actor,rowNumber?'Perbarui akun':'Buat akun','Role: '+role+' · status: '+status);
+  return {success:true,message:rowNumber?'Akun berhasil diperbarui.':'Akun warga berhasil dibuat.'};
+}
+
+function rtChangeOwnPassword(token,oldPassword,newPassword) {
+  const user=getSesiSmartRT(token);const next=String(newPassword||'');
+  if(next.length<12)throw new Error('Kata sandi baru minimal 12 karakter.');
+  if(next===String(oldPassword||''))throw new Error('Kata sandi baru harus berbeda dari kata sandi lama.');
+  const sh=rtSheet_('PENGGUNA');const h=rtEnsureHeaders_('PENGGUNA');const ix=rtIndex_(h);const data=sh.getDataRange().getValues();
+  for(let i=1;i<data.length;i++)if(String(data[i][ix.UserID])===String(user.userId)) {
+    const check=verifyPassword_(String(oldPassword||''),data[i],ix);if(!check.ok)throw new Error('Kata sandi lama tidak sesuai.');
+    const salt=Utilities.getUuid();sh.getRange(i+1,ix.PasswordSalt+1).setValue(salt);sh.getRange(i+1,ix.PasswordHash+1).setValue(hashPasswordV2_(next,salt));
+    if(ix.PasswordAlgo>=0)sh.getRange(i+1,ix.PasswordAlgo+1).setValue('SHA256_ITER_12000');
+    rtLog_(user,'Ubah kata sandi','Kata sandi akun diperbarui');
+    CacheService.getScriptCache().remove('SESSION_'+token);
+    return {success:true,message:'Kata sandi berhasil diganti. Silakan login kembali.'};
+  }
+  throw new Error('Akun tidak ditemukan.');
+}
+
+/* =========================
+   PENGATURAN APLIKASI
+========================= */
+function rtGetSettings(token) {
+  rtAdmin_(token);const sh=rtSheet_('PENGATURAN');const values=sh.getDataRange().getDisplayValues();const settings={};
+  values.slice(1).forEach(function(r){if(r[0])settings[r[0]]=r[1];});
+  settings.PUBLIC_KAS=PropertiesService.getScriptProperties().getProperty('PUBLIC_KAS')==='true';
+  return {success:true,settings:settings};
+}
+function rtSaveSettings(token,settings) {
+  const user=rtAdmin_(token);const sh=rtSheet_('PENGATURAN');const values=sh.getDataRange().getValues();const pos={};
+  values.slice(1).forEach(function(r,i){if(r[0])pos[String(r[0])]=i+2;});
+  Object.keys(settings||{}).forEach(function(key){
+    if(key==='PUBLIC_KAS'){PropertiesService.getScriptProperties().setProperty('PUBLIC_KAS',(settings[key]===true||String(settings[key])==='true')?'true':'false');return;}
+    if(!/^[A-Z0-9_]{2,40}$/.test(key))return;
+    const value=String(settings[key]==null?'':settings[key]).slice(0,500);
+    if(pos[key])sh.getRange(pos[key],2).setValue(value);else sh.appendRow([key,value,'Diubah melalui Super Admin']);
+  });
+  rtLog_(user,'Ubah pengaturan','Pengaturan aplikasi diperbarui');
+  return {success:true,message:'Pengaturan berhasil disimpan.'};
+}
+
+function rtGetWargaOptions(token) {
+  rtAdmin_(token);const result=rtList(token,'demografi','');
+  return {success:true,rows:(result.rows||[]).map(function(r){return {WargaID:r.WargaID,Nama:r.Nama,Alamat:r.Alamat,Blok:r.Blok};})};
+}
+
+function rtCashSave(token,payload) { return rtSave(token,'finance',payload); }
+
+/* =========================
+   ENTRY POINT DAN DIAGNOSTIK
+========================= */
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile('Index')
+    .setTitle('SMART RT 32 / RW 07 | Aurum Analitik')
+    .addMetaTag('viewport','width=device-width, initial-scale=1');
+}
+
+function diagnostikSmartRT_() {
+  const ss=getDatabase_();const report={database:ss.getName(),url:ss.getUrl(),sheets:{}};
+  Object.keys(RT_MODULES).forEach(function(key){const mod=RT_MODULES[key];const sh=ss.getSheetByName(mod.sheet);report.sheets[mod.sheet]=sh?{lastRow:sh.getLastRow(),headers:rtHeaders_(sh),idColumnFound:rtHeaders_(sh).includes(mod.id)}:{error:'Sheet tidak ditemukan'};});
+  const userSheet=ss.getSheetByName('PENGGUNA');report.userSheet=userSheet?{lastRow:userSheet.getLastRow(),headers:rtHeaders_(userSheet)}:{error:'Sheet tidak ditemukan'};
+  Logger.log(JSON.stringify(report,null,2));return report;
+}

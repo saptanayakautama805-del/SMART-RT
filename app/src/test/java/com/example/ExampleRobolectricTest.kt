@@ -1,0 +1,211 @@
+package com.example
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.BrandingConfig
+import com.example.data.KasExportManager
+import com.example.data.RegionInfo
+import com.example.data.RolePermissions
+import com.example.data.RtModule
+import com.example.data.SmartRtDatabase
+import com.example.data.SmartRtRepository
+import com.example.data.UserRole
+import com.example.data.WargaEntity
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class ExampleRobolectricTest {
+
+  private lateinit var db: SmartRtDatabase
+  private lateinit var repo: SmartRtRepository
+
+  @Before
+  fun setup() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    db = Room.inMemoryDatabaseBuilder(context, SmartRtDatabase::class.java)
+      .allowMainThreadQueries()
+      .build()
+    repo = SmartRtRepository(db.dao())
+    runBlocking { repo.ensureSeeded() }
+  }
+
+  @After
+  fun tearDown() {
+    db.close()
+  }
+
+  @Test
+  fun `app name matches SMART RT`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val appName = context.getString(R.string.app_name)
+    assertEquals("SMART RT", appName)
+  }
+
+  @Test
+  fun `all roles including super admin log in via username and password without email`() = runBlocking {
+    val superAdmin = repo.loginByUsername("superadmin", "AurumAdmin#32")
+    assertEquals(UserRole.SUPER_ADMIN.key, superAdmin.role)
+
+    // Email entry must be rejected
+    var rejectedEmail = false
+    try {
+      repo.loginByUsername("admin@smartrt32.id", "AurumAdmin#32")
+    } catch (_: IllegalArgumentException) {
+      rejectedEmail = true
+    }
+    assertTrue(rejectedEmail)
+
+    val ketuaRt = repo.loginByUsername("ketuart32", "KetuaRT#32")
+    assertEquals(UserRole.KETUA_RT.key, ketuaRt.role)
+
+    // Super Admin creates a new Warga username & password
+    repo.saveMemberAccount(
+      actor = superAdmin,
+      existingUserId = null,
+      username = "warga.dewi",
+      nama = "Dewi Kartika",
+      noHp = "08122701004",
+      wargaId = "WRG-004",
+      role = UserRole.WARGA,
+      status = "aktif",
+      rawPassword = "DewiPass#32",
+    )
+
+    val newWarga = repo.loginByUsername("warga.dewi", "DewiPass#32")
+    assertEquals(UserRole.WARGA.key, newWarga.role)
+    assertEquals("WRG-004", newWarga.wargaId)
+
+    // Session restore works for active users
+    val restored = repo.restoreSessionUser(superAdmin.userId)
+    assertEquals("superadmin", restored?.username)
+    assertNull(repo.restoreSessionUser("NON_EXISTENT_ID"))
+  }
+
+  @Test
+  fun `super admin can customize all branding texts including replacing aurum analitik with RT 32 RW 07`() = runBlocking {
+    val initialBranding = repo.observeBrandingConfig().first()
+    assertEquals("RT 32 RW 07", initialBranding.brandSubtitle)
+
+    val superAdmin = repo.loginByUsername("superadmin", "AurumAdmin#32")
+    repo.saveBrandingConfig(
+      actor = superAdmin,
+      branding = initialBranding.copy(
+        brandTitle = "PORTAL RT 32",
+        brandSubtitle = "RT 32 RW 07 · Kricak",
+        dashboardPlatformTitle = "SMART RT 32 RW 07",
+      ),
+    )
+
+    val updatedBranding = repo.observeBrandingConfig().first()
+    assertEquals("PORTAL RT 32", updatedBranding.brandTitle)
+    assertEquals("RT 32 RW 07 · Kricak", updatedBranding.brandSubtitle)
+    assertEquals("SMART RT 32 RW 07", updatedBranding.dashboardPlatformTitle)
+
+    // Non-super-admin cannot alter branding
+    val ketuaRt = repo.loginByUsername("ketuart32", "KetuaRT#32")
+    var rejectedNonAdmin = false
+    try {
+      repo.saveBrandingConfig(ketuaRt, BrandingConfig(brandTitle = "Illegal"))
+    } catch (_: IllegalStateException) {
+      rejectedNonAdmin = true
+    }
+    assertTrue(rejectedNonAdmin)
+  }
+
+  @Test
+  fun `realtime kas rt updates live when ketua rt approves pending transaction`() = runBlocking {
+    val before = repo.observePublicKas().first()
+    assertTrue(before.publik)
+    assertEquals(2, before.pendingCount)
+
+    val ketuaRt = repo.loginByUsername("ketuart32", "KetuaRT#32")
+    // KAS-011 is Masuk Rp 750.000 (Menunggu)
+    repo.approveOrRejectKas(ketuaRt, "KAS-011", approve = true)
+
+    val after = repo.observePublicKas().first()
+    assertEquals(before.totalMasuk + 750_000L, after.totalMasuk)
+    assertEquals(before.saldo + 750_000L, after.saldo)
+    assertEquals(1, after.pendingCount)
+  }
+
+  @Test
+  fun `warga can view demografi and kas modules and update only own contact profile`() = runBlocking {
+    val visible = RolePermissions.visibleModules(UserRole.WARGA)
+    assertTrue(RtModule.DEMOGRAFI in visible)
+    assertTrue(RtModule.FINANCE in visible)
+    assertTrue(RolePermissions.canEdit(UserRole.WARGA, RtModule.DEMOGRAFI))
+
+    val budi = repo.loginByUsername("warga.budi", "WargaBudi#32")
+    val budiData = db.dao().findWargaById("WRG-001")!!
+
+    // Budi updates his own phone & address (attempting to alter statusKependudukan must be ignored)
+    repo.saveWarga(
+      actor = budi,
+      item = budiData.copy(
+        noHp = "081299990001",
+        alamat = "Jl. Aurum Blok A No. 01 Baru",
+        statusKependudukan = "Pindah",
+      ),
+      isNew = false,
+    )
+    val updated = db.dao().findWargaById("WRG-001")!!
+    assertEquals("081299990001", updated.noHp)
+    assertEquals("Jl. Aurum Blok A No. 01 Baru", updated.alamat)
+    assertEquals(budiData.statusKependudukan, updated.statusKependudukan)
+
+    // Budi cannot edit another citizen's record
+    var rejectedOther = false
+    try {
+      repo.saveWarga(
+        actor = budi,
+        item = WargaEntity("WRG-002", "Lain", "0812", "Alamat", "Blok B", "Tetap", "2026-01-01"),
+        isNew = false,
+      )
+    } catch (_: IllegalStateException) {
+      rejectedOther = true
+    }
+    assertTrue(rejectedOther)
+  }
+
+  @Test
+  fun `super admin can export realtime kas rt to valid csv and pdf archive`() = runBlocking {
+    val superAdmin = repo.loginByUsername("superadmin", "AurumAdmin#32")
+    val summary = repo.observePublicKas().first()
+    val transactions = repo.observeKas().first()
+    val region = RegionInfo()
+    val branding = BrandingConfig()
+
+    val csv = KasExportManager.buildRealtimeKasCsv(
+      actor = superAdmin,
+      region = region,
+      branding = branding,
+      summary = summary,
+      allTransactions = transactions,
+    )
+    assertTrue(csv.contains("LAPORAN ARSIP REALTIME KAS RT"))
+    assertTrue(csv.contains("Saldo Kas Terkini"))
+    assertTrue(csv.contains("KAS-001"))
+
+    val pdfBytes = KasExportManager.buildRealtimeKasPdfBytes(
+      actor = superAdmin,
+      region = region,
+      branding = branding,
+      summary = summary,
+      allTransactions = transactions,
+    )
+    assertTrue(pdfBytes.size > 500)
+    assertEquals("%PDF", String(pdfBytes.copyOfRange(0, 4), Charsets.US_ASCII))
+  }
+}
