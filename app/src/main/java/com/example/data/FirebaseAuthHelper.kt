@@ -1,5 +1,6 @@
 package com.example.data
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
@@ -8,7 +9,6 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.NoCredentialException
-import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -28,13 +28,24 @@ object FirebaseAuthHelper {
 
   fun currentFirebaseUser(): FirebaseUser? = Firebase.auth.currentUser
 
+  @SuppressLint("DiscouragedApi")
+  private fun resolveWebClientId(context: Context): String? {
+    val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+    if (resId == 0) return null
+    return runCatching { context.getString(resId) }.getOrNull()?.takeIf { it.isNotBlank() }
+  }
+
   suspend fun attemptAutoSignIn(context: Context): Result<FirebaseUser?> {
     val existing = Firebase.auth.currentUser
     if (existing != null) {
       return Result.success(existing)
     }
     return try {
-      val webClientId = context.getString(R.string.default_web_client_id)
+      val webClientId = resolveWebClientId(context)
+      if (webClientId == null) {
+        Log.w(TAG, "default_web_client_id tidak tersedia (google-services.json belum terpasang)")
+        return Result.success(null)
+      }
       val credentialManager = CredentialManager.create(context)
       val googleIdOption = GetGoogleIdOption.Builder()
         .setFilterByAuthorizedAccounts(true)
@@ -65,7 +76,10 @@ object FirebaseAuthHelper {
 
   suspend fun signInWithGoogle(context: Context): Result<FirebaseUser> {
     return try {
-      val webClientId = context.getString(R.string.default_web_client_id)
+      val webClientId = resolveWebClientId(context)
+        ?: return Result.failure(
+          IllegalStateException("Konfigurasi Firebase (google-services.json) belum tersedia pada build ini.")
+        )
       val credentialManager = CredentialManager.create(context)
       val signInOption = GetSignInWithGoogleOption.Builder(webClientId)
         .build()
