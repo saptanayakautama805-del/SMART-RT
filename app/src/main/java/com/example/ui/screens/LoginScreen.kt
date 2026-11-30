@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Campaign
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Event
@@ -50,10 +51,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +73,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.AppUpdateInfo
 import com.example.data.BrandingConfig
 import com.example.data.KegiatanEntity
@@ -83,6 +86,7 @@ import com.example.ui.components.AppUpdateBannerCard
 import com.example.ui.components.AurumBrandEmblem
 import com.example.ui.components.AurumCard
 import com.example.ui.components.AurumGoldButton
+import com.example.ui.components.AurumOutlinedButton
 import com.example.ui.components.AurumStatusBadge
 import com.example.ui.components.RealtimeKasDashboardCard
 import com.example.ui.theme.ChampagneGold
@@ -102,7 +106,6 @@ import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianInput
 import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.WarmMuted
-import kotlinx.coroutines.launch
 
 @Composable
 fun LoginScreen(
@@ -127,15 +130,21 @@ fun LoginScreen(
   var username by remember { mutableStateOf("") }
   var password by remember { mutableStateOf("") }
   var passwordVisible by remember { mutableStateOf(false) }
+  var showLoginDialog by remember { mutableStateOf(false) }
   var showCredentialsGuide by remember { mutableStateOf(false) }
 
-  val scrollState = rememberScrollState()
-  val coroutineScope = rememberCoroutineScope()
-  val scrollToLoginForm: () -> Unit = {
-    coroutineScope.launch {
-      scrollState.animateScrollTo(0)
+  LaunchedEffect(errorMessage, isLoading) {
+    if (!errorMessage.isNullOrBlank() || isLoading) {
+      showLoginDialog = true
     }
   }
+
+  val openLoginModal: () -> Unit = {
+    onClearError()
+    showLoginDialog = true
+  }
+
+  val scrollState = rememberScrollState()
 
   BoxWithConstraints(
     modifier = Modifier
@@ -176,7 +185,7 @@ fun LoginScreen(
     ) {
       LandingTopHeader(
         branding = branding,
-        onOpenLogin = scrollToLoginForm,
+        onOpenLogin = openLoginModal,
         modifier = if (isWide) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().widthIn(max = 560.dp),
       )
 
@@ -207,46 +216,25 @@ fun LoginScreen(
               subtitle = branding.kasPublicSubtitle,
               maxRecentItems = 6,
             )
-            InformasiPengumumanSection(
-              region = region,
-              branding = branding,
-              pengumuman = publicPengumuman,
-              kegiatan = publicKegiatan,
-              onOpenLogin = scrollToLoginForm,
-            )
           }
 
           Column(
             modifier = Modifier.weight(0.95f),
             verticalArrangement = Arrangement.spacedBy(16.dp),
           ) {
-            LoginFormCard(
-              region = region,
-              branding = branding,
-              username = username,
-              password = password,
-              passwordVisible = passwordVisible,
-              isLoading = isLoading,
-              errorMessage = errorMessage,
-              noticeMessage = noticeMessage,
-              onUsernameChange = {
-                username = it
-                onClearError()
-              },
-              onPasswordChange = {
-                password = it
-                onClearError()
-              },
-              onTogglePasswordVisibility = { passwordVisible = !passwordVisible },
-              onSubmit = { onLogin(username, password) },
-              onOpenGuide = { showCredentialsGuide = true },
-            )
             LiveWorkspaceSyncBanner(
               isLiveSyncActive = isLiveSyncActive,
               workspaceStatus = workspaceStatus,
               isBusy = liveSyncBusy,
               onConnect = onConnectLiveWorkspace,
               modifier = Modifier.fillMaxWidth(),
+            )
+            InformasiPengumumanSection(
+              region = region,
+              branding = branding,
+              pengumuman = publicPengumuman,
+              kegiatan = publicKegiatan,
+              onOpenLogin = openLoginModal,
             )
           }
         }
@@ -259,26 +247,12 @@ fun LoginScreen(
         ) {
           AurumLandingHero(region = region, branding = branding)
 
-          LoginFormCard(
-            region = region,
-            branding = branding,
-            username = username,
-            password = password,
-            passwordVisible = passwordVisible,
-            isLoading = isLoading,
-            errorMessage = errorMessage,
-            noticeMessage = noticeMessage,
-            onUsernameChange = {
-              username = it
-              onClearError()
-            },
-            onPasswordChange = {
-              password = it
-              onClearError()
-            },
-            onTogglePasswordVisibility = { passwordVisible = !passwordVisible },
-            onSubmit = { onLogin(username, password) },
-            onOpenGuide = { showCredentialsGuide = true },
+          RealtimeKasDashboardCard(
+            summary = publicKas,
+            kickerLabel = branding.kasKickerLabel,
+            title = branding.kasPublicTitle,
+            subtitle = branding.kasPublicSubtitle,
+            maxRecentItems = 5,
           )
 
           LiveWorkspaceSyncBanner(
@@ -289,24 +263,49 @@ fun LoginScreen(
             modifier = Modifier.fillMaxWidth(),
           )
 
-          RealtimeKasDashboardCard(
-            summary = publicKas,
-            kickerLabel = branding.kasKickerLabel,
-            title = branding.kasPublicTitle,
-            subtitle = branding.kasPublicSubtitle,
-            maxRecentItems = 5,
-          )
-
           InformasiPengumumanSection(
             region = region,
             branding = branding,
             pengumuman = publicPengumuman,
             kegiatan = publicKegiatan,
-            onOpenLogin = scrollToLoginForm,
+            onOpenLogin = openLoginModal,
           )
         }
       }
     }
+  }
+
+  if (showLoginDialog) {
+    AurumFloatingLoginDialog(
+      region = region,
+      branding = branding,
+      username = username,
+      password = password,
+      passwordVisible = passwordVisible,
+      isLoading = isLoading,
+      isLiveSyncActive = isLiveSyncActive,
+      liveSyncBusy = liveSyncBusy,
+      errorMessage = errorMessage,
+      noticeMessage = noticeMessage,
+      onUsernameChange = {
+        username = it
+        onClearError()
+      },
+      onPasswordChange = {
+        password = it
+        onClearError()
+      },
+      onTogglePasswordVisibility = { passwordVisible = !passwordVisible },
+      onSubmit = { onLogin(username, password) },
+      onConnectFirebaseAuth = onConnectLiveWorkspace,
+      onOpenGuide = { showCredentialsGuide = true },
+      onDismiss = {
+        if (!isLoading) {
+          onClearError()
+          showLoginDialog = false
+        }
+      },
+    )
   }
 
   if (showCredentialsGuide) {
@@ -315,6 +314,7 @@ fun LoginScreen(
         username = demoUser
         onClearError()
         showCredentialsGuide = false
+        showLoginDialog = true
       },
       onDismiss = { showCredentialsGuide = false },
     )
@@ -679,7 +679,9 @@ private fun InformasiPengumumanSection(
     AurumGoldButton(
       text = "Masuk Portal Warga & Pengurus →",
       onClick = onOpenLogin,
-      modifier = Modifier.fillMaxWidth(),
+      modifier = Modifier
+        .fillMaxWidth()
+        .testTag("open_login_cta_button"),
     )
 
     Spacer(modifier = Modifier.height(10.dp))
@@ -692,231 +694,298 @@ private fun InformasiPengumumanSection(
 }
 
 @Composable
-private fun LoginFormCard(
+private fun AurumFloatingLoginDialog(
   region: RegionInfo,
   branding: BrandingConfig,
   username: String,
   password: String,
   passwordVisible: Boolean,
   isLoading: Boolean,
+  isLiveSyncActive: Boolean,
+  liveSyncBusy: Boolean,
   errorMessage: String?,
   noticeMessage: String?,
   onUsernameChange: (String) -> Unit,
   onPasswordChange: (String) -> Unit,
   onTogglePasswordVisibility: () -> Unit,
   onSubmit: () -> Unit,
+  onConnectFirebaseAuth: () -> Unit,
   onOpenGuide: () -> Unit,
-  modifier: Modifier = Modifier,
+  onDismiss: () -> Unit,
 ) {
-  AurumCard(
-    modifier = modifier.fillMaxWidth(),
-    cornerRadius = 22.dp,
-    borderColor = GoldBorderStrong,
-    contentPadding = PaddingValues(20.dp),
+  Dialog(
+    onDismissRequest = onDismiss,
+    properties = DialogProperties(usePlatformDefaultWidth = false),
   ) {
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.SpaceBetween,
-      verticalAlignment = Alignment.CenterVertically,
+    AurumCard(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 18.dp, vertical = 20.dp)
+        .widthIn(max = 480.dp)
+        .testTag("floating_login_dialog"),
+      cornerRadius = 24.dp,
+      borderColor = GoldBorderStrong,
+      showDecorativeRings = true,
+      contentPadding = PaddingValues(20.dp),
     ) {
-      Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-        Text(
-          text = branding.loginWelcomeTitle,
-          style = MaterialTheme.typography.headlineMedium,
-          color = ChampagneGoldBright,
-        )
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState()),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Row(
+            modifier = Modifier.weight(1f).padding(end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            AurumBrandEmblem(size = 40.dp)
+            Column {
+              Text(
+                text = "AURUM ANALITIK",
+                style = MaterialTheme.typography.labelSmall,
+                color = ChampagneGoldLight,
+              )
+              Text(
+                text = branding.loginWelcomeTitle,
+                style = MaterialTheme.typography.headlineMedium,
+                color = ChampagneGoldBright,
+              )
+            }
+          }
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+              onClick = onOpenGuide,
+              modifier = Modifier.testTag("credentials_guide_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Info,
+                contentDescription = "Panduan Akun Awal",
+                tint = ChampagneGoldLight,
+              )
+            }
+            IconButton(
+              onClick = onDismiss,
+              enabled = !isLoading,
+              modifier = Modifier.testTag("close_login_dialog_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Tutup Jendela Login",
+                tint = WarmMuted,
+              )
+            }
+          }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
         Text(
           text = branding.loginWelcomeSubtitle,
           style = MaterialTheme.typography.bodySmall,
           color = WarmMuted,
         )
-      }
-      IconButton(
-        onClick = onOpenGuide,
-        modifier = Modifier.testTag("credentials_guide_button"),
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.Info,
-          contentDescription = "Panduan Akun Awal",
-          tint = ChampagneGoldLight,
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Surface(
+          color = ChampagneGold.copy(alpha = 0.08f),
+          shape = RoundedCornerShape(10.dp),
+          border = BorderStroke(1.dp, GoldBorderSubtle),
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Shield,
+              contentDescription = null,
+              tint = ChampagneGoldLight,
+              modifier = Modifier.size(16.dp),
+            )
+            Text(
+              text = "Masuk untuk Super Admin, Ketua RT, Bendahara, Sekretaris, Pengurus & Warga menggunakan Username & Kata Sandi.",
+              style = MaterialTheme.typography.bodySmall,
+              color = ChampagneGoldLight,
+            )
+          }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        val fieldColors = OutlinedTextFieldDefaults.colors(
+          focusedBorderColor = ChampagneGold,
+          unfocusedBorderColor = GoldBorderMedium,
+          focusedContainerColor = ObsidianInput,
+          unfocusedContainerColor = ObsidianInput,
+          focusedTextColor = IvoryText,
+          unfocusedTextColor = IvoryText,
+          focusedLabelColor = ChampagneGoldLight,
+          unfocusedLabelColor = WarmMuted,
+          cursorColor = ChampagneGoldBright,
         )
-      }
-    }
 
-    Spacer(modifier = Modifier.height(12.dp))
-
-    Surface(
-      color = ChampagneGold.copy(alpha = 0.08f),
-      shape = RoundedCornerShape(10.dp),
-      border = BorderStroke(1.dp, GoldBorderSubtle),
-    ) {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 12.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.Shield,
-          contentDescription = null,
-          tint = ChampagneGoldLight,
-          modifier = Modifier.size(16.dp),
+        OutlinedTextField(
+          value = username,
+          onValueChange = onUsernameChange,
+          label = { Text("Username / Email") },
+          placeholder = {
+            Text(
+              text = "contoh: superadmin, ketuart32, warga.budi",
+              color = WarmMuted.copy(alpha = 0.6f),
+            )
+          },
+          leadingIcon = {
+            Icon(
+              imageVector = Icons.Rounded.Badge,
+              contentDescription = null,
+              tint = ChampagneGold,
+            )
+          },
+          singleLine = true,
+          keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Email,
+            imeAction = ImeAction.Next,
+          ),
+          colors = fieldColors,
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("login_identifier_input"),
         )
-        Text(
-          text = "Masuk untuk Super Admin, Ketua RT, Bendahara, Sekretaris, Pengurus & Warga dengan Username & Kata Sandi.",
-          style = MaterialTheme.typography.bodySmall,
-          color = ChampagneGoldLight,
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        OutlinedTextField(
+          value = password,
+          onValueChange = onPasswordChange,
+          label = { Text("Kata Sandi") },
+          placeholder = { Text("Masukkan kata sandi", color = WarmMuted.copy(alpha = 0.6f)) },
+          leadingIcon = {
+            Icon(
+              imageVector = Icons.Rounded.Key,
+              contentDescription = null,
+              tint = ChampagneGold,
+            )
+          },
+          trailingIcon = {
+            IconButton(onClick = onTogglePasswordVisibility) {
+              Icon(
+                imageVector = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                contentDescription = if (passwordVisible) "Sembunyikan sandi" else "Tampilkan sandi",
+                tint = WarmMuted,
+              )
+            }
+          },
+          visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+          singleLine = true,
+          keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Password,
+            imeAction = ImeAction.Done,
+          ),
+          keyboardActions = KeyboardActions(onDone = { if (!isLoading) onSubmit() }),
+          colors = fieldColors,
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("login_password_input"),
         )
-      }
-    }
 
-    Spacer(modifier = Modifier.height(14.dp))
+        AnimatedVisibility(visible = !errorMessage.isNullOrBlank()) {
+          Surface(
+            color = CoralRedBg,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, CoralRed.copy(alpha = 0.35f)),
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(top = 12.dp),
+          ) {
+            Text(
+              text = errorMessage.orEmpty(),
+              style = MaterialTheme.typography.bodySmall,
+              color = CoralRed,
+              modifier = Modifier.padding(12.dp),
+            )
+          }
+        }
 
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-      focusedBorderColor = ChampagneGold,
-      unfocusedBorderColor = GoldBorderMedium,
-      focusedContainerColor = ObsidianInput,
-      unfocusedContainerColor = ObsidianInput,
-      focusedTextColor = IvoryText,
-      unfocusedTextColor = IvoryText,
-      focusedLabelColor = ChampagneGoldLight,
-      unfocusedLabelColor = WarmMuted,
-      cursorColor = ChampagneGoldBright,
-    )
+        AnimatedVisibility(visible = !noticeMessage.isNullOrBlank() && errorMessage.isNullOrBlank()) {
+          Surface(
+            color = ChampagneGold.copy(alpha = 0.12f),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, GoldBorderStrong),
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(top = 12.dp),
+          ) {
+            Text(
+              text = noticeMessage.orEmpty(),
+              style = MaterialTheme.typography.bodySmall,
+              color = ChampagneGoldBright,
+              modifier = Modifier.padding(12.dp),
+            )
+          }
+        }
 
-    OutlinedTextField(
-      value = username,
-      onValueChange = onUsernameChange,
-      label = { Text("Username") },
-      placeholder = {
-        Text(
-          text = "contoh: superadmin, ketuart32, warga.budi",
-          color = WarmMuted.copy(alpha = 0.6f),
-        )
-      },
-      leadingIcon = {
-        Icon(
-          imageVector = Icons.Rounded.Badge,
-          contentDescription = null,
-          tint = ChampagneGold,
-        )
-      },
-      singleLine = true,
-      keyboardOptions = KeyboardOptions(
-        keyboardType = KeyboardType.Ascii,
-        imeAction = ImeAction.Next,
-      ),
-      colors = fieldColors,
-      shape = RoundedCornerShape(12.dp),
-      modifier = Modifier
-        .fillMaxWidth()
-        .testTag("login_identifier_input"),
-    )
+        Spacer(modifier = Modifier.height(16.dp))
 
-    Spacer(modifier = Modifier.height(12.dp))
-
-    OutlinedTextField(
-      value = password,
-      onValueChange = onPasswordChange,
-      label = { Text("Kata Sandi") },
-      placeholder = { Text("Masukkan kata sandi", color = WarmMuted.copy(alpha = 0.6f)) },
-      leadingIcon = {
-        Icon(
-          imageVector = Icons.Rounded.Key,
-          contentDescription = null,
-          tint = ChampagneGold,
-        )
-      },
-      trailingIcon = {
-        IconButton(onClick = onTogglePasswordVisibility) {
-          Icon(
-            imageVector = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-            contentDescription = if (passwordVisible) "Sembunyikan sandi" else "Tampilkan sandi",
-            tint = WarmMuted,
+        if (isLoading) {
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(48.dp),
+            contentAlignment = Alignment.Center,
+          ) {
+            CircularProgressIndicator(color = ChampagneGold, modifier = Modifier.size(28.dp))
+          }
+        } else {
+          AurumGoldButton(
+            text = "Login",
+            onClick = onSubmit,
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("login_submit_button"),
           )
         }
-      },
-      visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-      singleLine = true,
-      keyboardOptions = KeyboardOptions(
-        keyboardType = KeyboardType.Password,
-        imeAction = ImeAction.Done,
-      ),
-      keyboardActions = KeyboardActions(onDone = { if (!isLoading) onSubmit() }),
-      colors = fieldColors,
-      shape = RoundedCornerShape(12.dp),
-      modifier = Modifier
-        .fillMaxWidth()
-        .testTag("login_password_input"),
-    )
 
-    AnimatedVisibility(visible = !errorMessage.isNullOrBlank()) {
-      Surface(
-        color = CoralRedBg,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, CoralRed.copy(alpha = 0.35f)),
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(top = 12.dp),
-      ) {
+        Spacer(modifier = Modifier.height(12.dp))
+        HorizontalDivider(color = GoldBorderSubtle)
+        Spacer(modifier = Modifier.height(12.dp))
+
+        if (liveSyncBusy) {
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(46.dp),
+            contentAlignment = Alignment.Center,
+          ) {
+            CircularProgressIndicator(color = ChampagneGold, modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+          }
+        } else {
+          AurumOutlinedButton(
+            text = if (isLiveSyncActive) "Firebase Auth & Live Sync Terhubung" else "Hubungkan Firebase Auth (Google)",
+            onClick = onConnectFirebaseAuth,
+            tint = if (isLiveSyncActive) EmeraldGreen else ChampagneGoldLight,
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("dialog_firebase_auth_button"),
+          )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
         Text(
-          text = errorMessage.orEmpty(),
+          text = "${branding.brandTitle} · ${region.namaRt} · Kel. ${region.kelurahan} · ${region.kota}",
           style = MaterialTheme.typography.bodySmall,
-          color = CoralRed,
-          modifier = Modifier.padding(12.dp),
+          color = WarmMuted,
         )
       }
     }
-
-    AnimatedVisibility(visible = !noticeMessage.isNullOrBlank() && errorMessage.isNullOrBlank()) {
-      Surface(
-        color = ChampagneGold.copy(alpha = 0.12f),
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, GoldBorderStrong),
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(top = 12.dp),
-      ) {
-        Text(
-          text = noticeMessage.orEmpty(),
-          style = MaterialTheme.typography.bodySmall,
-          color = ChampagneGoldBright,
-          modifier = Modifier.padding(12.dp),
-        )
-      }
-    }
-
-    Spacer(modifier = Modifier.height(18.dp))
-
-    if (isLoading) {
-      Box(
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(48.dp),
-        contentAlignment = Alignment.Center,
-      ) {
-        CircularProgressIndicator(color = ChampagneGold, modifier = Modifier.size(28.dp))
-      }
-    } else {
-      AurumGoldButton(
-        text = "Masuk ke Dashboard →",
-        onClick = onSubmit,
-        modifier = Modifier
-          .fillMaxWidth()
-          .testTag("login_submit_button"),
-      )
-    }
-
-    Spacer(modifier = Modifier.height(14.dp))
-    HorizontalDivider(color = GoldBorderSubtle)
-    Spacer(modifier = Modifier.height(10.dp))
-
-    Text(
-      text = "${branding.brandTitle} · ${region.namaRt} · Kel. ${region.kelurahan} · ${region.kota}",
-      style = MaterialTheme.typography.bodySmall,
-      color = WarmMuted,
-    )
   }
 }
 

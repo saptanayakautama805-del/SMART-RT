@@ -17,6 +17,7 @@ import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import com.example.ui.screens.LoginScreen
 import com.example.ui.theme.SmartRtTheme
@@ -263,7 +264,7 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `login screen renders kas rt, pengumuman, live sync banner, and inline login form without collapsing`() {
+  fun `login screen displays realtime kas rt first and opens floating aurum login dialog on click`() {
     val branding = runBlocking { repo.observeBrandingConfig().first() }
     val kas = runBlocking { repo.observePublicKas().first() }
     val pengumuman = runBlocking { repo.observePengumuman().first() }
@@ -294,15 +295,25 @@ class ExampleRobolectricTest {
     }
     composeTestRule.waitForIdle()
 
+    // Landing shows Kas RT, Live Sync, Pengumuman, and Log In button without inline login inputs
     composeTestRule.onNodeWithText("SMART RT").assertExists()
-    composeTestRule.onNodeWithText(branding.loginWelcomeTitle).assertExists()
+    composeTestRule.onNodeWithText(branding.kasPublicTitle).assertExists()
+    composeTestRule.onNodeWithText("Sinkronisasi Data RT Otomatis").assertExists()
+    composeTestRule.onNodeWithTag("connect_live_sync_login_button").assertExists().assertWidthIsAtLeast(180.dp)
+    composeTestRule.onNodeWithText("INFORMASI & PENGUMUMAN").assertExists()
+    composeTestRule.onNodeWithTag("floating_login_dialog").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("login_identifier_input").assertDoesNotExist()
+
+    // Clicking Log In opens floating Aurum Analitik dialog
+    composeTestRule.onNodeWithTag("open_login_dialog_button").assertExists().performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("floating_login_dialog").assertExists()
+    composeTestRule.onNodeWithText("AURUM ANALITIK").assertExists()
     composeTestRule.onNodeWithTag("login_identifier_input").assertExists().assertWidthIsAtLeast(180.dp)
     composeTestRule.onNodeWithTag("login_password_input").assertExists().assertWidthIsAtLeast(180.dp)
     composeTestRule.onNodeWithTag("login_submit_button").assertExists().assertWidthIsAtLeast(180.dp)
+    composeTestRule.onNodeWithTag("dialog_firebase_auth_button").assertExists().assertWidthIsAtLeast(180.dp)
     composeTestRule.onNodeWithTag("credentials_guide_button").assertExists()
-    composeTestRule.onNodeWithText("Sinkronisasi Data RT Otomatis").assertExists()
-    composeTestRule.onNodeWithTag("connect_live_sync_login_button").assertExists().assertWidthIsAtLeast(180.dp)
-    composeTestRule.onNodeWithText(branding.kasPublicTitle).assertExists()
-    composeTestRule.onNodeWithText("INFORMASI & PENGUMUMAN").assertExists()
   }
 }
