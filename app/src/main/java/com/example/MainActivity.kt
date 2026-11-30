@@ -52,6 +52,9 @@ class MainActivity : ComponentActivity() {
     viewModel.handleNotificationIntentModule(
       intent?.getStringExtra(SmartRtNotificationHelper.EXTRA_TARGET_MODULE),
     )
+    if (intent?.getBooleanExtra(SmartRtNotificationHelper.EXTRA_OPEN_UPDATE_CHECK, false) == true) {
+      viewModel.checkForAppUpdate(manual = true)
+    }
     enableEdgeToEdge(
       statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
       navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
@@ -69,11 +72,15 @@ class MainActivity : ComponentActivity() {
     viewModel.handleNotificationIntentModule(
       intent.getStringExtra(SmartRtNotificationHelper.EXTRA_TARGET_MODULE),
     )
+    if (intent.getBooleanExtra(SmartRtNotificationHelper.EXTRA_OPEN_UPDATE_CHECK, false)) {
+      viewModel.checkForAppUpdate(manual = true)
+    }
   }
 
   override fun onResume() {
     super.onResume()
     AppVisibilityTracker.setForeground(true)
+    viewModel.checkForAppUpdateIfStale()
   }
 
   override fun onPause() {
@@ -339,6 +346,15 @@ fun SmartRtApp(viewModel: SmartRtViewModel) {
 
           AppDestination.Account -> AccountScreen(
             user = activeUser,
+            isLiveSyncActive = isLiveSyncActive,
+            workspaceStatus = workspaceStatus,
+            cloudSyncBusy = cloudSyncBusy,
+            onConnectLiveWorkspace = { viewModel.connectLiveWorkspace(context) },
+            availableUpdate = availableUpdate,
+            updateCheckBusy = updateCheckBusy,
+            updateStatusMessage = updateStatusMessage,
+            onCheckForUpdate = { viewModel.checkForAppUpdate(manual = true) },
+            onDownloadUpdate = openUpdateInBrowser,
             pushNotifEnabled = pushNotifEnabled,
             hasNotificationPermission = hasNotifPermission,
             onTogglePushNotif = viewModel::setPushNotifEnabled,

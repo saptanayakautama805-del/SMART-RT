@@ -17,6 +17,7 @@ import com.example.R
 object SmartRtNotificationHelper {
   const val CHANNEL_ID = "smart_rt_alerts"
   const val EXTRA_TARGET_MODULE = "extra_target_module"
+  const val EXTRA_OPEN_UPDATE_CHECK = "extra_open_update_check"
 
   fun ensureChannel(context: Context) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -53,6 +54,7 @@ object SmartRtNotificationHelper {
     title: String,
     message: String,
     targetModuleKey: String? = null,
+    openUpdateCheck: Boolean = false,
   ): Boolean {
     if (!hasNotificationPermission(context)) return false
     ensureChannel(context)
@@ -61,6 +63,9 @@ object SmartRtNotificationHelper {
       flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
       if (!targetModuleKey.isNullOrBlank()) {
         putExtra(EXTRA_TARGET_MODULE, targetModuleKey)
+      }
+      if (openUpdateCheck) {
+        putExtra(EXTRA_OPEN_UPDATE_CHECK, true)
       }
     }
     val pendingIntent = PendingIntent.getActivity(

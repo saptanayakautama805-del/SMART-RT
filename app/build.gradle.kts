@@ -21,7 +21,8 @@ android {
     val githubRepo = (project.findProperty("githubRepository") as? String)
       ?.trim()
       ?.replace("\"", "")
-      .orEmpty()
+      ?.takeIf { it.isNotBlank() }
+      ?: "saptanayakautama805-del/SMART-RT"
     buildConfigField("String", "GITHUB_REPO", "\"$githubRepo\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

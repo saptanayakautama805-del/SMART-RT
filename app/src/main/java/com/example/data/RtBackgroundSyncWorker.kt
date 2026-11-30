@@ -9,6 +9,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.google.firebase.FirebaseApp
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
@@ -34,6 +35,17 @@ class RtBackgroundSyncWorker(
     val repo = SmartRtRepository(dao)
     repo.ensureSeeded()
 
+    // Pull latest Kas, Pengumuman, and Settings from Cloud Firestore if connected
+    if (FirebaseApp.getApps(ctx).isNotEmpty() && FirebaseAuthHelper.currentFirebaseUser() != null) {
+      runCatching {
+        val syncRepo = FirebaseAdminSyncRepository.create(ctx)
+        val sections = syncRepo.fetchLiveSectionsOnce(listOf("settings", "kas", "community")).getOrNull().orEmpty()
+        sections.forEach { section ->
+          repo.applyLiveWorkspaceSection(section)
+        }
+      }
+    }
+
     val userId = AuthSessionManager.getLoggedInUserId(ctx)
     val user = userId?.let { dao.findUserById(it) }
     val role = user?.let { UserRole.fromKey(it.role) }
@@ -51,6 +63,7 @@ class RtBackgroundSyncWorker(
         title = "$brandTitle · Pembaruan APK v${updateInfo.latestVersionName}",
         message = "Versi baru (Build ${updateInfo.latestVersionCode}) telah dirilis di GitHub. Ketuk untuk mengunduh & memperbarui aplikasi.",
         targetModuleKey = null,
+        openUpdateCheck = true,
       )
       if (postedUpdate) {
         AuthSessionManager.setLastNotifiedUpdateVersion(ctx, updateInfo.latestVersionCode)
@@ -59,6 +72,9 @@ class RtBackgroundSyncWorker(
 
     val kasList = dao.observeKas().first()
     val pendingKas = kasList.count { it.status.lowercase() in setOf("", "menunggu", "pending") }
+    val approvedKas = kasList.count {
+      it.status.equals("Disetujui", ignoreCase = true) || it.status.equals("Approved", ignoreCase = true)
+    }
     val sosList = dao.observeSos().first()
     val activeSos = sosList.count { it.status.lowercase() in setOf("menunggu", "pending", "diproses") }
     val suratList = dao.observePengajuanSurat().first()
@@ -68,7 +84,7 @@ class RtBackgroundSyncWorker(
       it.status.equals("Terbit", ignoreCase = true) || it.status.equals("Aktif", ignoreCase = true)
     }
 
-    val digest = "kas=$pendingKas|sos=$activeSos|surat=$pendingSurat|ann=${latestAnnouncement?.pengumumanId.orEmpty()}|role=${role?.key ?: "guest"}"
+    val digest = "kas=$pendingKas|approved=$approvedKas|sos=$activeSos|surat=$pendingSurat|ann=${latestAnnouncement?.pengumumanId.orEmpty()}|role=${role?.key ?: "guest"}"
     val prevDigest = AuthSessionManager.getLastNotifiedDigest(ctx)
     if (!forceTest && digest == prevDigest) {
       return Result.success()

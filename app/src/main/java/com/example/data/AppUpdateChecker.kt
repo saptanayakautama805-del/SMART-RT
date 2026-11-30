@@ -23,9 +23,10 @@ data class AppUpdateInfo(
 
 object AppUpdateChecker {
   private const val TAG = "AppUpdateChecker"
+  const val DEFAULT_GITHUB_REPO = "saptanayakautama805-del/SMART-RT"
   private val REPO_SLUG_REGEX = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
   private val BUILD_CODE_REGEX = Regex("(?:Build|versionCode)[:\\s]+(\\d+)", RegexOption.IGNORE_CASE)
-  private val VERSION_NAME_REGEX = Regex("v(\\d+\\.\\d+(?:\\.\\d+)?)", RegexOption.IGNORE_CASE)
+  private val VERSION_NAME_REGEX = Regex("v?(\\d+\\.\\d+(?:\\.\\d+)?)", RegexOption.IGNORE_CASE)
 
   fun normalizeRepoSlug(raw: String): String {
     val trimmed = raw.trim()
@@ -48,33 +49,55 @@ object AppUpdateChecker {
     if (fromOverride.isNotEmpty()) return fromOverride
     val fromPrefs = normalizeRepoSlug(AuthSessionManager.getGithubRepo(context))
     if (fromPrefs.isNotEmpty()) return fromPrefs
-    return normalizeRepoSlug(BuildConfig.GITHUB_REPO)
+    val fromBuild = normalizeRepoSlug(BuildConfig.GITHUB_REPO)
+    if (fromBuild.isNotEmpty()) return fromBuild
+    return DEFAULT_GITHUB_REPO
+  }
+
+  private fun compareSemver(remote: String, current: String): Int {
+    val rParts = remote.trim().removePrefix("v").removePrefix("V").split(".").map { it.toIntOrNull() ?: 0 }
+    val cParts = current.trim().removePrefix("v").removePrefix("V").split(".").map { it.toIntOrNull() ?: 0 }
+    val maxLen = maxOf(rParts.size, cParts.size)
+    for (i in 0 until maxLen) {
+      val r = rParts.getOrElse(i) { 0 }
+      val c = cParts.getOrElse(i) { 0 }
+      if (r != c) return r.compareTo(c)
+    }
+    return 0
   }
 
   fun parseReleaseJson(
     jsonText: String,
     repoSlug: String,
     currentVersionCode: Int = BuildConfig.VERSION_CODE,
+    currentVersionName: String = BuildConfig.VERSION_NAME,
   ): AppUpdateInfo? {
     val root = JSONObject(jsonText)
     val releaseName = root.optString("name", "")
+    val tagName = root.optString("tag_name", "")
     val body = root.optString("body", "")
     val htmlUrl = root.optString("html_url", "https://github.com/$repoSlug/releases/tag/latest-apk")
     val publishedAt = root.optString("published_at", "")
 
-    val combinedMeta = "$releaseName\n$body"
-    val remoteVersionCode = BUILD_CODE_REGEX.find(combinedMeta)
+    val combinedMeta = "$releaseName\n$tagName\n$body"
+    val parsedBuildCode = BUILD_CODE_REGEX.find(combinedMeta)
       ?.groupValues?.getOrNull(1)
       ?.toIntOrNull()
-      ?: return null
+    val parsedVersionName = VERSION_NAME_REGEX.find("$releaseName\n$tagName")
+      ?.groupValues?.getOrNull(1)
+      ?: VERSION_NAME_REGEX.find(body)?.groupValues?.getOrNull(1)
 
-    if (remoteVersionCode <= currentVersionCode) {
+    val isNewerByBuild = parsedBuildCode != null && parsedBuildCode > currentVersionCode
+    val isNewerBySemver = parsedBuildCode == null &&
+      parsedVersionName != null &&
+      compareSemver(parsedVersionName, currentVersionName) > 0
+
+    if (!isNewerByBuild && !isNewerBySemver) {
       return null
     }
 
-    val remoteVersionName = VERSION_NAME_REGEX.find(combinedMeta)
-      ?.groupValues?.getOrNull(1)
-      ?: "1.0.$remoteVersionCode"
+    val remoteVersionCode = parsedBuildCode ?: (currentVersionCode + 1)
+    val remoteVersionName = parsedVersionName ?: "1.0.$remoteVersionCode"
 
     var apkDownloadUrl = ""
     val assets = root.optJSONArray("assets")
@@ -101,18 +124,12 @@ object AppUpdateChecker {
     )
   }
 
-  suspend fun checkForUpdate(
-    context: Context,
-    overrideRepo: String = "",
-  ): Result<AppUpdateInfo?> = withContext(Dispatchers.IO) {
-    val repoSlug = resolveConfiguredRepo(context, overrideRepo)
-    if (repoSlug.isBlank()) {
-      return@withContext Result.success(null)
-    }
-
-    val endpoint = "https://api.github.com/repos/$repoSlug/releases/tags/latest-apk"
+  private fun fetchReleaseFromEndpoint(
+    endpoint: String,
+    repoSlug: String,
+  ): Result<AppUpdateInfo?> {
     var conn: HttpURLConnection? = null
-    try {
+    return try {
       conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
         requestMethod = "GET"
         connectTimeout = 8_000
@@ -122,20 +139,62 @@ object AppUpdateChecker {
       }
       val code = conn.responseCode
       if (code == HttpURLConnection.HTTP_NOT_FOUND) {
-        return@withContext Result.success(null)
+        return Result.success(null)
       }
       if (code !in 200..299) {
-        return@withContext Result.failure(IllegalStateException("GitHub API mengembalikan HTTP $code"))
+        return Result.failure(IllegalStateException("GitHub API mengembalikan HTTP $code"))
       }
       val body = conn.inputStream.bufferedReader().use { it.readText() }
-      val parsed = parseReleaseJson(body, repoSlug, BuildConfig.VERSION_CODE)
+      val parsed = parseReleaseJson(body, repoSlug, BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)
       Result.success(parsed)
     } catch (e: Exception) {
-      Log.w(TAG, "Gagal memeriksa pembaruan dari GitHub Releases", e)
+      Log.w(TAG, "Gagal memeriksa pembaruan dari $endpoint", e)
       Result.failure(e)
     } finally {
       conn?.disconnect()
     }
+  }
+
+  private fun pickNewerUpdate(
+    first: AppUpdateInfo?,
+    second: AppUpdateInfo?,
+  ): AppUpdateInfo? {
+    if (first == null) return second
+    if (second == null) return first
+    val semverCmp = compareSemver(second.latestVersionName, first.latestVersionName)
+    if (semverCmp != 0) {
+      return if (semverCmp > 0) second else first
+    }
+    return if (second.latestVersionCode >= first.latestVersionCode) second else first
+  }
+
+  suspend fun checkForUpdate(
+    context: Context,
+    overrideRepo: String = "",
+  ): Result<AppUpdateInfo?> = withContext(Dispatchers.IO) {
+    val repoSlug = resolveConfiguredRepo(context, overrideRepo)
+    if (repoSlug.isBlank()) {
+      return@withContext Result.success(null)
+    }
+
+    val tagResult = fetchReleaseFromEndpoint(
+      "https://api.github.com/repos/$repoSlug/releases/tags/latest-apk",
+      repoSlug,
+    )
+    val latestResult = fetchReleaseFromEndpoint(
+      "https://api.github.com/repos/$repoSlug/releases/latest",
+      repoSlug,
+    )
+
+    if (tagResult.isFailure && latestResult.isFailure) {
+      return@withContext tagResult
+    }
+
+    val bestUpdate = pickNewerUpdate(
+      tagResult.getOrNull(),
+      latestResult.getOrNull(),
+    )
+    Result.success(bestUpdate)
   }
 
   fun openUpdateDownload(context: Context, update: AppUpdateInfo): Boolean {

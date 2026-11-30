@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.AppUpdateChecker
 import com.example.data.RolePermissions
 import com.example.data.RtModule
 import com.example.data.UserAccessTier
@@ -16,6 +17,19 @@ class ExampleUnitTest {
   @Test
   fun addition_isCorrect() {
     assertEquals(4, 2 + 2)
+  }
+
+  @Test
+  fun appUpdateChecker_normalizesGithubRepoSlugs() {
+    assertEquals(
+      "saptanayakautama805-del/SMART-RT",
+      AppUpdateChecker.normalizeRepoSlug("https://github.com/saptanayakautama805-del/SMART-RT.git"),
+    )
+    assertEquals(
+      "saptanayakautama805-del/SMART-RT",
+      AppUpdateChecker.normalizeRepoSlug("saptanayakautama805-del/SMART-RT/"),
+    )
+    assertEquals("", AppUpdateChecker.normalizeRepoSlug("not a repo"))
   }
 
   @Test

@@ -261,6 +261,22 @@ class ExampleRobolectricTest {
       currentVersionCode = 112,
     )
     assertNull(noUpdate)
+
+    val semverOnlyJson = """
+      {
+        "name": "Rilis v1.2.0",
+        "tag_name": "v1.2.0",
+        "html_url": "https://github.com/rt32/smart-rt/releases/tag/v1.2.0",
+        "body": "Perbaikan sinkronisasi kas"
+      }
+    """.trimIndent()
+    val semverUpdate = AppUpdateChecker.parseReleaseJson(
+      jsonText = semverOnlyJson,
+      repoSlug = "rt32/smart-rt",
+      currentVersionCode = 105,
+      currentVersionName = "1.0.5",
+    )
+    assertEquals("1.2.0", semverUpdate?.latestVersionName)
   }
 
   @Test

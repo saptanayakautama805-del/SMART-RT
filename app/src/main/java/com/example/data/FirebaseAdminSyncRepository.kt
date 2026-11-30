@@ -108,6 +108,7 @@ sealed interface WorkspaceJoinStatus {
     val ownerId: String,
     val memberRole: String,
     val status: String,
+    val justCreated: Boolean = false,
   ) : WorkspaceJoinStatus
 }
 
@@ -723,7 +724,8 @@ class FirebaseAdminSyncRepository(
       val cleanDisplay = displayName.trim().ifBlank { "Warga RT 32" }.take(100)
       val cleanNamaRt = namaRt.trim().ifBlank { "RT 32 / RW 07" }.take(80)
 
-      val ownerId = if (!wsSnap.exists()) {
+      val wasCreated = !wsSnap.exists()
+      val ownerId = if (wasCreated) {
         if (!createIfMissingAsAdmin) {
           return Result.success(WorkspaceJoinStatus.NotInitializedYet)
         }
@@ -776,6 +778,7 @@ class FirebaseAdminSyncRepository(
           ownerId = ownerId,
           memberRole = assignedRole,
           status = assignedStatus,
+          justCreated = wasCreated,
         ),
       )
     } catch (e: CancellationException) {
@@ -941,6 +944,41 @@ class FirebaseAdminSyncRepository(
         )
       }
     awaitClose { reg.remove() }
+  }
+
+  suspend fun fetchLiveSectionsOnce(
+    sectionIds: List<String>,
+    workspaceId: String = DEFAULT_WORKSPACE_ID,
+  ): Result<List<LiveWorkspaceSection>> {
+    return try {
+      val sections = mutableListOf<LiveWorkspaceSection>()
+      for (sectionId in sectionIds) {
+        val snap = db.collection("workspaces")
+          .document(workspaceId)
+          .collection("live")
+          .document(sectionId)
+          .get()
+          .await()
+        if (snap.exists()) {
+          @Suppress("UNCHECKED_CAST")
+          val rawItems = (snap.get("items") as? List<Map<String, Any?>>).orEmpty()
+          @Suppress("UNCHECKED_CAST")
+          val rawMeta = (snap.get("meta") as? Map<String, Any?>).orEmpty()
+          sections += LiveWorkspaceSection(
+            sectionId = snap.getString("sectionId") ?: sectionId,
+            ownerId = snap.getString("ownerId") ?: "",
+            updatedByName = snap.getString("updatedByName") ?: "",
+            items = rawItems,
+            meta = rawMeta,
+          )
+        }
+      }
+      Result.success(sections)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
   }
 
   suspend fun publishStaffBundle(

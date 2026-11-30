@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.ManageAccounts
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.AppUpdateInfo
 import com.example.data.BrandingConfig
 import com.example.data.RegionInfo
@@ -828,6 +830,15 @@ private fun MemberAccountFormDialog(
 @Composable
 fun AccountScreen(
   user: UserEntity,
+  isLiveSyncActive: Boolean,
+  workspaceStatus: String?,
+  cloudSyncBusy: Boolean,
+  onConnectLiveWorkspace: () -> Unit,
+  availableUpdate: AppUpdateInfo?,
+  updateCheckBusy: Boolean,
+  updateStatusMessage: String?,
+  onCheckForUpdate: () -> Unit,
+  onDownloadUpdate: (AppUpdateInfo) -> Unit,
   pushNotifEnabled: Boolean,
   hasNotificationPermission: Boolean,
   onTogglePushNotif: (Boolean) -> Unit,
@@ -873,7 +884,7 @@ fun AccountScreen(
           color = ChampagneGoldBright,
         )
         Text(
-          text = "Informasi profil, notifikasi, dan keamanan kata sandi akun Anda.",
+          text = "Informasi profil, sinkronisasi realtime, notifikasi, dan kata sandi akun.",
           style = MaterialTheme.typography.bodySmall,
           color = WarmMuted,
         )
@@ -928,6 +939,71 @@ fun AccountScreen(
       }
     }
 
+    AurumCard(
+      modifier = Modifier.fillMaxWidth(),
+      borderColor = if (isLiveSyncActive) EmeraldGreen.copy(alpha = 0.5f) else GoldBorderMedium,
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.CloudSync,
+            contentDescription = null,
+            tint = if (isLiveSyncActive) EmeraldGreen else ChampagneGoldLight,
+          )
+          Text(
+            text = "Live Sync RT (Realtime Cloud)",
+            style = MaterialTheme.typography.titleMedium,
+            color = if (isLiveSyncActive) EmeraldGreen else ChampagneGoldBright,
+          )
+        }
+        AurumStatusBadge(status = if (isLiveSyncActive) "Aktif" else "Belum Aktif")
+      }
+      Spacer(modifier = Modifier.height(8.dp))
+      Text(
+        text = workspaceStatus ?: if (isLiveSyncActive) {
+          "Perangkat tersambung ke Cloud Firebase. Pembaruan Kas, Pengumuman, dan Kegiatan dari pengurus langsung tampil otomatis."
+        } else {
+          "Hubungkan akun Google Anda sekali untuk menerima update Kas RT, Pengumuman, dan data lingkungan secara realtime antar perangkat."
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = WarmMuted,
+      )
+      Spacer(modifier = Modifier.height(12.dp))
+      if (cloudSyncBusy) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          CircularProgressIndicator(
+            modifier = Modifier.size(20.dp),
+            color = ChampagneGoldBright,
+            strokeWidth = 2.dp,
+          )
+          Text(
+            text = "Menghubungkan perangkat ke Live Sync RT...",
+            style = MaterialTheme.typography.bodySmall,
+            color = ChampagneGoldLight,
+          )
+        }
+      } else {
+        AurumGoldButton(
+          text = if (isLiveSyncActive) "Segarkan Koneksi Live Sync" else "Aktifkan Live Sync RT",
+          onClick = onConnectLiveWorkspace,
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("account_live_sync_button"),
+        )
+      }
+    }
+
     NotificationSettingsCard(
       pushNotifEnabled = pushNotifEnabled,
       hasPermission = hasNotificationPermission,
@@ -935,6 +1011,71 @@ fun AccountScreen(
       onRequestPermission = onRequestNotifPermission,
       onTestBackgroundNotif = onTestBackgroundNotification,
     )
+
+    AurumCard(modifier = Modifier.fillMaxWidth(), borderColor = GoldBorderMedium) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, tint = ChampagneGoldLight)
+        Text(
+          text = "Versi & Pembaruan Aplikasi",
+          style = MaterialTheme.typography.titleMedium,
+          color = ChampagneGoldBright,
+        )
+      }
+      Spacer(modifier = Modifier.height(8.dp))
+      Text(
+        text = "Terpasang: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+        fontFamily = JetBrainsMonoFontFamily,
+        style = MaterialTheme.typography.bodySmall,
+        color = ChampagneGoldLight,
+      )
+      if (!updateStatusMessage.isNullOrBlank()) {
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+          text = updateStatusMessage,
+          style = MaterialTheme.typography.bodySmall,
+          color = if (availableUpdate != null) ChampagneGoldBright else WarmMuted,
+        )
+      }
+      Spacer(modifier = Modifier.height(12.dp))
+      if (updateCheckBusy) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          CircularProgressIndicator(
+            modifier = Modifier.size(20.dp),
+            color = ChampagneGoldBright,
+            strokeWidth = 2.dp,
+          )
+          Text(
+            text = "Memeriksa pembaruan APK terbaru...",
+            style = MaterialTheme.typography.bodySmall,
+            color = ChampagneGoldLight,
+          )
+        }
+      } else {
+        AurumOutlinedButton(
+          text = "Cek Pembaruan APK",
+          onClick = onCheckForUpdate,
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("account_check_update_button"),
+        )
+        if (availableUpdate != null) {
+          Spacer(modifier = Modifier.height(10.dp))
+          AurumGoldButton(
+            text = "Unduh APK v${availableUpdate.latestVersionName} (Build ${availableUpdate.latestVersionCode})",
+            onClick = { onDownloadUpdate(availableUpdate) },
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("account_download_update_button"),
+          )
+        }
+      }
+    }
 
     AurumCard(modifier = Modifier.fillMaxWidth(), borderColor = GoldBorderMedium) {
       Row(

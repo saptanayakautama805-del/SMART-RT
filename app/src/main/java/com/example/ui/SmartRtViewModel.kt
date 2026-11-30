@@ -156,6 +156,8 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   private val _updateStatusMessage = MutableStateFlow<String?>(null)
   val updateStatusMessage: StateFlow<String?> = _updateStatusMessage.asStateFlow()
 
+  private var lastUpdateCheckAtMillis: Long = 0L
+
   val githubRepoSetting: StateFlow<String> = repository.observeGithubRepo()
     .map { saved ->
       val normalized = AppUpdateChecker.normalizeRepoSlug(saved)
@@ -643,7 +645,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
         val roleLabel = UserRole.fromKey(resolvedRoleKey).label
         _workspaceStatus.value = "Live Sync RT Aktif · Peran Cloud: $roleLabel"
 
-        if (status.ownerId == fbUser.uid && createIfAdmin) {
+        if (status.justCreated && status.ownerId == fbUser.uid && createIfAdmin) {
           publishWorkspaceChangesInternal()
         }
         startLiveWorkspaceListeners(
@@ -811,7 +813,14 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
     onlyLiveSections: Set<String>? = null,
     onlyStaffBundles: Set<String>? = null,
   ) {
-    if (!canPublishToWorkspace()) return
+    if (!canPublishToWorkspace()) {
+      val actorRole = UserRole.fromKey(_currentUser.value?.role)
+      if (firebaseSyncRepository != null && actorRole != UserRole.WARGA) {
+        _workspaceStatus.value =
+          "Perubahan tersimpan lokal. Hubungkan Firebase Auth (Google) & pastikan peran staf aktif agar langsung sinkron ke semua warga."
+      }
+      return
+    }
     viewModelScope.launch {
       publishWorkspaceChangesInternal(
         onlyLiveSections = onlyLiveSections,
@@ -834,6 +843,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
       return
     }
     val actorName = _currentUser.value?.nama ?: "Pengurus RT 32"
+    var firstError: Throwable? = null
     val livePayloads = repository.buildLiveWorkspacePayloads()
     livePayloads.forEach { (sectionId, pair) ->
       if (onlyLiveSections == null || sectionId in onlyLiveSections) {
@@ -844,7 +854,9 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
           sectionId = sectionId,
           items = pair.first,
           meta = pair.second,
-        )
+        ).onFailure { err ->
+          if (firstError == null) firstError = err
+        }
       }
     }
     val staffBundles = repository.buildStaffWorkspaceBundles()
@@ -855,8 +867,18 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
           updatedByUid = uid,
           bundleId = bundleId,
           items = items,
-        )
+        ).onFailure { err ->
+          if (firstError == null) firstError = err
+        }
       }
+    }
+    val err = firstError
+    if (err != null) {
+      val msg = "Gagal sinkron ke Cloud Live RT: ${err.localizedMessage ?: "Periksa koneksi atau izin peran Cloud."}"
+      _workspaceStatus.value = msg
+      _feedback.value = FeedbackBanner(message = msg, isError = true)
+    } else {
+      _workspaceStatus.value = "Data terbaru telah dipublikasikan ke Live Sync RT."
     }
   }
 
@@ -865,9 +887,16 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
     recordId: String,
     payload: Map<String, Any?>,
   ) {
-    val uid = _firebaseAuthUid.value ?: return
-    val ownerId = _workspaceOwnerId.value ?: return
-    val syncRepo = firebaseSyncRepository ?: return
+    val uid = _firebaseAuthUid.value
+    val ownerId = _workspaceOwnerId.value
+    val syncRepo = firebaseSyncRepository
+    if (uid.isNullOrBlank() || ownerId.isNullOrBlank() || syncRepo == null) {
+      if (syncRepo != null) {
+        _workspaceStatus.value =
+          "Tersimpan lokal. Aktifkan Live Sync RT (Google) di Akun Saya agar pengajuan langsung terkirim ke pengurus."
+      }
+      return
+    }
     syncRepo.submitCitizenRequest(
       ownerId = ownerId,
       uid = uid,
@@ -875,7 +904,11 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
       requestType = requestType,
       recordId = recordId,
       payload = payload,
-    )
+    ).onFailure { err ->
+      val msg = "Tersimpan lokal, gagal mengirim ke Cloud Live RT: ${err.localizedMessage ?: "Periksa koneksi internet."}"
+      _workspaceStatus.value = msg
+      _feedback.value = FeedbackBanner(message = msg, isError = true)
+    }
   }
 
   fun updateWorkspaceMemberRole(memberUid: String, newRole: String, newStatus: String) {
@@ -927,6 +960,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
         _cloudSyncStatus.value = "Tersinkron ke Firestore (${SecurityUtils.nowDateTime()}) · $count dokumen"
         startMemberListener(fbUser.uid)
         joinAndStartLiveWorkspace(fbUser, createIfAdmin = true, silent = true)
+        publishWorkspaceChangesInternal()
         _feedback.value = FeedbackBanner("Live Sync RT aktif & $count dokumen berhasil disinkronkan ke Firestore.", isError = false)
       } catch (e: CancellationException) {
         throw e
@@ -1201,6 +1235,14 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
+  fun checkForAppUpdateIfStale(minIntervalMillis: Long = 5 * 60_000L) {
+    if (_updateCheckBusy.value) return
+    val now = System.currentTimeMillis()
+    if (now - lastUpdateCheckAtMillis >= minIntervalMillis) {
+      checkForAppUpdate(manual = false)
+    }
+  }
+
   fun checkForAppUpdate(manual: Boolean = false) {
     viewModelScope.launch {
       val ctx = getApplication<Application>()
@@ -1212,6 +1254,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
         }
         return@launch
       }
+      lastUpdateCheckAtMillis = System.currentTimeMillis()
       _updateCheckBusy.value = true
       if (manual) {
         _updateStatusMessage.value = "Memeriksa rilis terbaru di GitHub ($repoSlug)..."
