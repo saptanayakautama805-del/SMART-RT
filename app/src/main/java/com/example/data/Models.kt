@@ -90,6 +90,22 @@ enum class RtModule(
   }
 }
 
+enum class UserAccessTier(val label: String) {
+  ADMIN("Admin"),
+  WARGA("Warga");
+}
+
+data class NavigationOptions(
+  val accessTier: UserAccessTier,
+  val effectiveRole: UserRole,
+  val showDashboard: Boolean = true,
+  val visibleModules: List<RtModule>,
+  val showAccountSettings: Boolean = true,
+  val showAdminManagement: Boolean,
+  val showKasExportTools: Boolean,
+  val showQuickManageShortcut: Boolean,
+)
+
 object RolePermissions {
   private val permissionsMap: Map<UserRole, Set<String>> = mapOf(
     UserRole.SUPER_ADMIN to setOf("*"),
@@ -137,6 +153,46 @@ object RolePermissions {
   fun hasPermission(role: UserRole, permission: String): Boolean {
     val perms = permissionsMap[role].orEmpty()
     return role == UserRole.SUPER_ADMIN || "*" in perms || permission in perms
+  }
+
+  fun accessTier(role: UserRole): UserAccessTier =
+    if (role == UserRole.WARGA) UserAccessTier.WARGA else UserAccessTier.ADMIN
+
+  fun isAdminRole(role: UserRole): Boolean = accessTier(role) == UserAccessTier.ADMIN
+
+  fun isAdminRoleKey(roleKey: String?): Boolean = isAdminRole(UserRole.fromKey(roleKey))
+
+  fun resolveEffectiveRole(
+    localUserRole: UserRole,
+    firestoreRole: UserRole?,
+    firestoreStatus: String?,
+  ): UserRole {
+    if (firestoreRole == null) return localUserRole
+    if (!firestoreStatus.isNullOrBlank() && !firestoreStatus.equals("aktif", ignoreCase = true)) {
+      return UserRole.WARGA
+    }
+    if (localUserRole == UserRole.WARGA) {
+      return UserRole.WARGA
+    }
+    return if (firestoreRole == UserRole.WARGA) UserRole.WARGA else firestoreRole
+  }
+
+  fun navigationOptionsFor(
+    role: UserRole,
+    accessTier: UserAccessTier = accessTier(role),
+  ): NavigationOptions {
+    val isAdmin = accessTier == UserAccessTier.ADMIN && role != UserRole.WARGA
+    val isSuperAdmin = isAdmin && role == UserRole.SUPER_ADMIN
+    return NavigationOptions(
+      accessTier = if (isAdmin) UserAccessTier.ADMIN else UserAccessTier.WARGA,
+      effectiveRole = if (isAdmin) role else UserRole.WARGA,
+      showDashboard = true,
+      visibleModules = visibleModules(if (isAdmin) role else UserRole.WARGA),
+      showAccountSettings = true,
+      showAdminManagement = isSuperAdmin,
+      showKasExportTools = isSuperAdmin,
+      showQuickManageShortcut = isSuperAdmin,
+    )
   }
 
   fun visibleModules(role: UserRole): List<RtModule> = when (role) {

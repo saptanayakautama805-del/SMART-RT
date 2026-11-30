@@ -79,12 +79,15 @@ import androidx.compose.ui.unit.dp
 import com.example.data.AppUpdateInfo
 import com.example.data.BrandingConfig
 import com.example.data.DashboardStats
+import com.example.data.FirestoreUserRoleResult
 import com.example.data.LogAktivitasEntity
+import com.example.data.NavigationOptions
 import com.example.data.PublicKasSummary
 import com.example.data.RegionInfo
 import com.example.data.RolePermissions
 import com.example.data.RtAlertItem
 import com.example.data.RtModule
+import com.example.data.UserAccessTier
 import com.example.data.UserEntity
 import com.example.data.UserRole
 import com.example.ui.AppDestination
@@ -136,6 +139,8 @@ fun moduleIcon(module: RtModule): ImageVector = when (module) {
 @Composable
 fun AuthenticatedAppShell(
   user: UserEntity,
+  navigationOptions: NavigationOptions,
+  firestoreUserRole: FirestoreUserRoleResult?,
   region: RegionInfo,
   branding: BrandingConfig,
   alerts: List<RtAlertItem>,
@@ -149,8 +154,8 @@ fun AuthenticatedAppShell(
   onLogout: () -> Unit,
   content: @Composable () -> Unit,
 ) {
-  val role = UserRole.fromKey(user.role)
-  val visibleModules = RolePermissions.visibleModules(role)
+  val role = navigationOptions.effectiveRole
+  val visibleModules = navigationOptions.visibleModules
   val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
   val scope = rememberCoroutineScope()
   var showAlertsModal by remember { mutableStateOf(false) }
@@ -163,6 +168,8 @@ fun AuthenticatedAppShell(
         SidebarContent(
           user = user,
           role = role,
+          navigationOptions = navigationOptions,
+          firestoreUserRole = firestoreUserRole,
           branding = branding,
           visibleModules = visibleModules,
           destination = destination,
@@ -209,6 +216,8 @@ fun AuthenticatedAppShell(
             SidebarContent(
               user = user,
               role = role,
+              navigationOptions = navigationOptions,
+              firestoreUserRole = firestoreUserRole,
               branding = branding,
               visibleModules = visibleModules,
               destination = destination,
@@ -531,6 +540,8 @@ private fun MainScaffoldArea(
 private fun SidebarContent(
   user: UserEntity,
   role: UserRole,
+  navigationOptions: NavigationOptions,
+  firestoreUserRole: FirestoreUserRoleResult?,
   branding: BrandingConfig,
   visibleModules: List<RtModule>,
   destination: AppDestination,
@@ -564,16 +575,24 @@ private fun SidebarContent(
     }
 
     Spacer(modifier = Modifier.height(14.dp))
-    SidebarSectionLabel("MENU UTAMA")
-    SidebarNavItem(
-      label = "Dashboard",
-      icon = Icons.Rounded.Dashboard,
-      selected = destination is AppDestination.Dashboard,
-      onClick = { onSelect(AppDestination.Dashboard) },
-    )
+    if (navigationOptions.showDashboard) {
+      SidebarSectionLabel("MENU UTAMA")
+      SidebarNavItem(
+        label = "Dashboard",
+        icon = Icons.Rounded.Dashboard,
+        selected = destination is AppDestination.Dashboard,
+        onClick = { onSelect(AppDestination.Dashboard) },
+      )
+    }
 
     Spacer(modifier = Modifier.height(10.dp))
-    SidebarSectionLabel("LAYANAN DIGITAL")
+    SidebarSectionLabel(
+      if (navigationOptions.accessTier == UserAccessTier.ADMIN) {
+        "LAYANAN DIGITAL (ADMIN)"
+      } else {
+        "LAYANAN WARGA"
+      },
+    )
     visibleModules.forEach { module ->
       SidebarNavItem(
         label = module.title,
@@ -585,13 +604,15 @@ private fun SidebarContent(
 
     Spacer(modifier = Modifier.height(10.dp))
     SidebarSectionLabel("AKUN & PENGELOLAAN")
-    SidebarNavItem(
-      label = "Akun Saya",
-      icon = Icons.Rounded.Settings,
-      selected = destination is AppDestination.Account,
-      onClick = { onSelect(AppDestination.Account) },
-    )
-    if (role == UserRole.SUPER_ADMIN) {
+    if (navigationOptions.showAccountSettings) {
+      SidebarNavItem(
+        label = "Akun Saya",
+        icon = Icons.Rounded.Settings,
+        selected = destination is AppDestination.Account,
+        onClick = { onSelect(AppDestination.Account) },
+      )
+    }
+    if (navigationOptions.showAdminManagement) {
       SidebarNavItem(
         label = "Kelola Akun & Teks",
         icon = Icons.Rounded.ManageAccounts,
@@ -635,8 +656,9 @@ private fun SidebarContent(
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
+        val cloudSuffix = if (firestoreUserRole != null) " · Cloud" else ""
         Text(
-          text = "${role.label} · @${user.username}",
+          text = "${role.label} (${navigationOptions.accessTier.label}$cloudSuffix)",
           style = MaterialTheme.typography.bodySmall,
           color = ChampagneGoldLight,
           maxLines = 1,
@@ -733,6 +755,7 @@ private fun SidebarNavItem(
 @Composable
 fun DashboardHomeContent(
   user: UserEntity,
+  navigationOptions: NavigationOptions,
   region: RegionInfo,
   branding: BrandingConfig,
   stats: DashboardStats,
@@ -744,8 +767,8 @@ fun DashboardHomeContent(
   onExportKasPdf: () -> Pair<String, ByteArray>,
   onExportFeedback: (String, Boolean) -> Unit,
 ) {
-  val role = UserRole.fromKey(user.role)
-  val visibleModules = RolePermissions.visibleModules(role)
+  val role = navigationOptions.effectiveRole
+  val visibleModules = navigationOptions.visibleModules
   val todayText = SimpleDateFormat("EEEE, dd MMMM yyyy", Locale("id", "ID")).format(Date())
 
   Column(
@@ -832,7 +855,7 @@ fun DashboardHomeContent(
       )
     }
 
-    if (role == UserRole.SUPER_ADMIN) {
+    if (navigationOptions.showKasExportTools) {
       SuperAdminKasExportCard(
         onGenerateCsv = onExportKasCsv,
         onGeneratePdf = onExportKasPdf,
@@ -851,7 +874,7 @@ fun DashboardHomeContent(
         style = MaterialTheme.typography.labelMedium,
         color = ChampagneGoldLight,
       )
-      if (role == UserRole.SUPER_ADMIN) {
+      if (navigationOptions.showQuickManageShortcut) {
         Text(
           text = "Kelola Akun →",
           style = MaterialTheme.typography.labelMedium,

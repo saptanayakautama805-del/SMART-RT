@@ -99,6 +99,8 @@ fun SmartRtApp(viewModel: SmartRtViewModel) {
   val isLiveSyncActive by viewModel.isLiveSyncActive.collectAsStateWithLifecycle()
   val workspaceStatus by viewModel.workspaceStatus.collectAsStateWithLifecycle()
   val workspaceMembers by viewModel.workspaceMembers.collectAsStateWithLifecycle()
+  val firestoreUserRole by viewModel.firestoreUserRole.collectAsStateWithLifecycle()
+  val navigationOptions by viewModel.navigationOptions.collectAsStateWithLifecycle()
   val pushNotifEnabled by viewModel.pushNotifEnabled.collectAsStateWithLifecycle()
   val destination by viewModel.destination.collectAsStateWithLifecycle()
   val region by viewModel.regionInfo.collectAsStateWithLifecycle()
@@ -208,6 +210,8 @@ fun SmartRtApp(viewModel: SmartRtViewModel) {
     key(activeUser.userId) {
       AuthenticatedAppShell(
         user = activeUser,
+        navigationOptions = navigationOptions,
+        firestoreUserRole = firestoreUserRole,
         region = region,
         branding = branding,
         alerts = alerts,
@@ -226,6 +230,7 @@ fun SmartRtApp(viewModel: SmartRtViewModel) {
         when (val dest = destination) {
           AppDestination.Dashboard -> DashboardHomeContent(
             user = activeUser,
+            navigationOptions = navigationOptions,
             region = region,
             branding = branding,
             stats = dashboardStats,
@@ -280,7 +285,8 @@ fun SmartRtApp(viewModel: SmartRtViewModel) {
             onBack = { viewModel.navigateBackToDashboard() },
           )
 
-          AppDestination.UsersAndSettings -> UsersAndSettingsScreen(
+          AppDestination.UsersAndSettings -> if (navigationOptions.showAdminManagement) {
+            UsersAndSettingsScreen(
             users = usersList,
             wargaList = wargaList,
             region = region,
@@ -314,6 +320,22 @@ fun SmartRtApp(viewModel: SmartRtViewModel) {
             onDisconnectFirestore = { viewModel.disconnectFirestoreSync(context) },
             onBack = { viewModel.navigateBackToDashboard() },
           )
+          } else {
+            DashboardHomeContent(
+              user = activeUser,
+              navigationOptions = navigationOptions,
+              region = region,
+              branding = branding,
+              stats = dashboardStats,
+              publicKas = publicKas,
+              recentLogs = logsList,
+              onOpenModule = { viewModel.navigateTo(AppDestination.Module(it)) },
+              onOpenUsersSettings = { viewModel.navigateTo(AppDestination.UsersAndSettings) },
+              onExportKasCsv = viewModel::buildSuperAdminKasCsvReport,
+              onExportKasPdf = viewModel::buildSuperAdminKasPdfReport,
+              onExportFeedback = viewModel::reportFeedback,
+            )
+          }
 
           AppDestination.Account -> AccountScreen(
             user = activeUser,

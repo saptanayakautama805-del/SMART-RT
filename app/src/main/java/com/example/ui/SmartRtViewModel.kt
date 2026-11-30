@@ -13,11 +13,13 @@ import com.example.data.BrandingConfig
 import com.example.data.DashboardStats
 import com.example.data.FirebaseAdminSyncRepository
 import com.example.data.FirebaseAuthHelper
+import com.example.data.FirestoreUserRoleResult
 import com.example.data.KasExportManager
 import com.example.data.KasTransaksiEntity
 import com.example.data.KegiatanEntity
 import com.example.data.LingkunganEntity
 import com.example.data.LogAktivitasEntity
+import com.example.data.NavigationOptions
 import com.example.data.PengaduanEntity
 import com.example.data.PengajuanSuratEntity
 import com.example.data.PengumumanEntity
@@ -103,6 +105,26 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
 
   private val _workspaceRole = MutableStateFlow<String?>(null)
   val workspaceRole: StateFlow<String?> = _workspaceRole.asStateFlow()
+
+  private val _firestoreUserRole = MutableStateFlow<FirestoreUserRoleResult?>(null)
+  val firestoreUserRole: StateFlow<FirestoreUserRoleResult?> = _firestoreUserRole.asStateFlow()
+
+  val navigationOptions: StateFlow<NavigationOptions> = combine(
+    _currentUser,
+    _firestoreUserRole,
+  ) { localUser, fsRole ->
+    val localRole = UserRole.fromKey(localUser?.role)
+    val effectiveRole = RolePermissions.resolveEffectiveRole(
+      localUserRole = localRole,
+      firestoreRole = fsRole?.role,
+      firestoreStatus = fsRole?.status,
+    )
+    RolePermissions.navigationOptionsFor(effectiveRole)
+  }.stateIn(
+    viewModelScope,
+    SharingStarted.WhileSubscribed(5000),
+    RolePermissions.navigationOptionsFor(UserRole.WARGA),
+  )
 
   private val _workspaceMembers = MutableStateFlow<List<WorkspaceMemberRemote>>(emptyList())
   val workspaceMembers: StateFlow<List<WorkspaceMemberRemote>> = _workspaceMembers.asStateFlow()
@@ -453,6 +475,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
           ?: FirebaseAuthHelper.attemptAutoSignIn(ctx).getOrNull()
         if (fbUser != null) {
           _firebaseAuthUid.value = fbUser.uid
+          refreshUserRoleFromFirestore(fbUser.uid)
           val isSa = UserRole.fromKey(_currentUser.value?.role) == UserRole.SUPER_ADMIN
           joinAndStartLiveWorkspace(fbUser, createIfAdmin = isSa, silent = true)
         }
@@ -510,6 +533,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
           val fbUser = FirebaseAuthHelper.currentFirebaseUser()
           if (fbUser != null) {
             _firebaseAuthUid.value = fbUser.uid
+            refreshUserRoleFromFirestore(fbUser.uid)
             joinAndStartLiveWorkspace(
               fbUser = fbUser,
               createIfAdmin = UserRole.fromKey(user.role) == UserRole.SUPER_ADMIN,
@@ -612,9 +636,11 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
         }
 
         _workspaceOwnerId.value = status.ownerId
-        _workspaceRole.value = status.memberRole
+        val verifiedRole = refreshUserRoleFromFirestore(fbUser.uid)
+        val resolvedRoleKey = verifiedRole?.role?.key ?: status.memberRole
+        _workspaceRole.value = resolvedRoleKey
         _isLiveSyncActive.value = true
-        val roleLabel = UserRole.fromKey(status.memberRole).label
+        val roleLabel = UserRole.fromKey(resolvedRoleKey).label
         _workspaceStatus.value = "Live Sync RT Aktif · Peran Cloud: $roleLabel"
 
         if (status.ownerId == fbUser.uid && createIfAdmin) {
@@ -623,7 +649,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
         startLiveWorkspaceListeners(
           uid = fbUser.uid,
           ownerId = status.ownerId,
-          memberRole = status.memberRole,
+          memberRole = resolvedRoleKey,
         )
         if (!silent) {
           _feedback.value = FeedbackBanner(
@@ -635,6 +661,39 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
+  suspend fun refreshUserRoleFromFirestore(uid: String): FirestoreUserRoleResult? {
+    val syncRepo = firebaseSyncRepository ?: return null
+    if (uid.isBlank()) return null
+    val roleResult = syncRepo.checkUserRoleFromFirestore(uid).getOrNull() ?: return null
+    applyResolvedFirestoreRole(roleResult)
+    return roleResult
+  }
+
+  private fun applyResolvedFirestoreRole(roleResult: FirestoreUserRoleResult) {
+    _firestoreUserRole.value = roleResult
+    _workspaceRole.value = roleResult.role.key
+    val localRole = UserRole.fromKey(_currentUser.value?.role)
+    val effectiveRole = RolePermissions.resolveEffectiveRole(
+      localUserRole = localRole,
+      firestoreRole = roleResult.role,
+      firestoreStatus = roleResult.status,
+    )
+    val options = RolePermissions.navigationOptionsFor(effectiveRole)
+    when (val currentDest = _destination.value) {
+      AppDestination.UsersAndSettings -> {
+        if (!options.showAdminManagement) {
+          _destination.value = AppDestination.Dashboard
+        }
+      }
+      is AppDestination.Module -> {
+        if (currentDest.module !in options.visibleModules) {
+          _destination.value = AppDestination.Dashboard
+        }
+      }
+      else -> Unit
+    }
+  }
+
   private fun startLiveWorkspaceListeners(
     uid: String,
     ownerId: String,
@@ -642,6 +701,16 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   ) {
     val syncRepo = firebaseSyncRepository ?: return
     cancelLiveSyncJobs()
+
+    liveSyncJobs += viewModelScope.launch {
+      syncRepo.observeUserRoleFromFirestore(uid)
+        .catch { err ->
+          if (err is CancellationException) throw err
+        }
+        .collect { roleResult ->
+          applyResolvedFirestoreRole(roleResult)
+        }
+    }
 
     val liveSectionIds = listOf("settings", "kas", "community", "democracy", "umkm", "lingkungan")
     liveSectionIds.forEach { sectionId ->
@@ -914,6 +983,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
       _firebaseAuthUid.value = null
       _workspaceOwnerId.value = null
       _workspaceRole.value = null
+      _firestoreUserRole.value = null
       _workspaceMembers.value = emptyList()
       _isLiveSyncActive.value = false
       _workspaceStatus.value = "Live Sync RT diputus."
@@ -979,6 +1049,22 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   }
 
   fun navigateTo(dest: AppDestination) {
+    val options = navigationOptions.value
+    when (dest) {
+      AppDestination.UsersAndSettings -> {
+        if (!options.showAdminManagement) {
+          _feedback.value = FeedbackBanner("Menu ini hanya tersedia untuk peran Admin.", isError = true)
+          return
+        }
+      }
+      is AppDestination.Module -> {
+        if (dest.module !in options.visibleModules) {
+          _feedback.value = FeedbackBanner("Modul tidak tersedia untuk peran Anda saat ini.", isError = true)
+          return
+        }
+      }
+      else -> Unit
+    }
     _destination.value = dest
   }
 

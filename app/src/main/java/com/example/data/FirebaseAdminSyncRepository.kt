@@ -111,6 +111,16 @@ sealed interface WorkspaceJoinStatus {
   ) : WorkspaceJoinStatus
 }
 
+data class FirestoreUserRoleResult(
+  val uid: String,
+  val role: UserRole,
+  val accessTier: UserAccessTier,
+  val status: String,
+  val sourcePath: String,
+) {
+  val isAdmin: Boolean get() = accessTier == UserAccessTier.ADMIN
+}
+
 class FirebaseAdminSyncRepository(
   private val db: FirebaseFirestore,
 ) {
@@ -121,6 +131,127 @@ class FirebaseAdminSyncRepository(
       val databaseId = context.getString(R.string.firestore_database_id)
       return FirebaseAdminSyncRepository(FirebaseFirestore.getInstance(databaseId))
     }
+  }
+
+  suspend fun checkUserRoleFromFirestore(
+    uid: String,
+    workspaceId: String = DEFAULT_WORKSPACE_ID,
+  ): Result<FirestoreUserRoleResult> {
+    if (uid.isBlank()) {
+      return Result.failure(IllegalStateException("User belum terautentikasi di Firebase."))
+    }
+    val memberPath = "workspaces/$workspaceId/members/$uid"
+    return try {
+      val memberSnap = db.collection("workspaces")
+        .document(workspaceId)
+        .collection("members")
+        .document(uid)
+        .get()
+        .await()
+
+      if (memberSnap.exists()) {
+        val status = memberSnap.getString("status")?.takeIf { it.isNotBlank() } ?: "aktif"
+        val rawRole = memberSnap.getString("role")
+        val resolvedRole = if (status.equals("aktif", ignoreCase = true)) {
+          UserRole.fromKey(rawRole)
+        } else {
+          UserRole.WARGA
+        }
+        return Result.success(
+          FirestoreUserRoleResult(
+            uid = uid,
+            role = resolvedRole,
+            accessTier = RolePermissions.accessTier(resolvedRole),
+            status = status,
+            sourcePath = memberPath,
+          ),
+        )
+      }
+
+      val adminSnap = db.collection("admins").document(uid).get().await()
+      if (adminSnap.exists() && adminSnap.getString("role").equals(UserRole.SUPER_ADMIN.key, ignoreCase = true)) {
+        return Result.success(
+          FirestoreUserRoleResult(
+            uid = uid,
+            role = UserRole.SUPER_ADMIN,
+            accessTier = UserAccessTier.ADMIN,
+            status = "aktif",
+            sourcePath = "admins/$uid",
+          ),
+        )
+      }
+
+      val wsSnap = db.collection("workspaces").document(workspaceId).get().await()
+      if (wsSnap.exists() && wsSnap.getString("ownerId") == uid) {
+        return Result.success(
+          FirestoreUserRoleResult(
+            uid = uid,
+            role = UserRole.SUPER_ADMIN,
+            accessTier = UserAccessTier.ADMIN,
+            status = "aktif",
+            sourcePath = "workspaces/$workspaceId",
+          ),
+        )
+      }
+
+      Result.success(
+        FirestoreUserRoleResult(
+          uid = uid,
+          role = UserRole.WARGA,
+          accessTier = UserAccessTier.WARGA,
+          status = "aktif",
+          sourcePath = memberPath,
+        ),
+      )
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      try {
+        handleFirestoreError(e, OperationType.GET, memberPath)
+      } catch (wrapped: Exception) {
+        Result.failure(wrapped)
+      }
+    }
+  }
+
+  fun observeUserRoleFromFirestore(
+    uid: String,
+    workspaceId: String = DEFAULT_WORKSPACE_ID,
+  ): Flow<FirestoreUserRoleResult> = callbackFlow {
+    require(uid.isNotBlank()) { "User belum terautentikasi di Firebase." }
+    val memberPath = "workspaces/$workspaceId/members/$uid"
+    val reg = db.collection("workspaces")
+      .document(workspaceId)
+      .collection("members")
+      .document(uid)
+      .addSnapshotListener(MetadataChanges.EXCLUDE) { snap, err ->
+        if (err != null) {
+          try {
+            handleFirestoreError(err, OperationType.GET, memberPath)
+          } catch (wrapped: Exception) {
+            close(wrapped)
+          }
+          return@addSnapshotListener
+        }
+        if (snap != null && snap.exists()) {
+          val status = snap.getString("status")?.takeIf { it.isNotBlank() } ?: "aktif"
+          val resolvedRole = if (status.equals("aktif", ignoreCase = true)) {
+            UserRole.fromKey(snap.getString("role"))
+          } else {
+            UserRole.WARGA
+          }
+          trySend(
+            FirestoreUserRoleResult(
+              uid = uid,
+              role = resolvedRole,
+              accessTier = RolePermissions.accessTier(resolvedRole),
+              status = status,
+              sourcePath = memberPath,
+            ),
+          )
+        }
+      }
+    awaitClose { reg.remove() }
   }
 
   suspend fun upsertAdminProfile(

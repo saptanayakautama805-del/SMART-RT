@@ -340,19 +340,12 @@ private fun LandingTopHeader(
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       AurumBrandEmblem(size = 44.dp)
-      Column {
-        Text(
-          text = branding.brandTitle,
-          style = MaterialTheme.typography.titleMedium,
-          color = ChampagneGoldBright,
-          fontWeight = FontWeight.ExtraBold,
-        )
-        Text(
-          text = branding.brandSubtitle,
-          style = MaterialTheme.typography.labelSmall,
-          color = WarmMuted,
-        )
-      }
+      Text(
+        text = branding.brandTitle,
+        style = MaterialTheme.typography.titleMedium,
+        color = ChampagneGoldBright,
+        fontWeight = FontWeight.ExtraBold,
+      )
     }
 
     Surface(
