@@ -104,6 +104,20 @@ jobs:
           fi
           ls -lh debug.keystore
 
+      - name: Prepare Firebase google-services.json (Optional Secret)
+        shell: bash
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
+            echo "google-services.json disiapkan dari GitHub Secret (Live Sync Cloud Firestore aktif)."
+          elif [ -f app/google-services.json ]; then
+            echo "Menggunakan app/google-services.json dari repositori."
+          else
+            echo "::notice::GOOGLE_SERVICES_JSON_BASE64 belum diset di GitHub Secrets. Aplikasi tetap berjalan dalam mode lokal; tambahkan secret GOOGLE_SERVICES_JSON_BASE64 agar APK dari GitHub Actions mendukung Live Sync Cloud Firestore."
+          fi
+
       - name: Build Debug APK (with Version & Repo Metadata)
         shell: bash
         run: |

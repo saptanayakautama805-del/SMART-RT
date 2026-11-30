@@ -2,7 +2,7 @@
   "entities": {
     "AdminProfile": {
       "title": "AdminProfile",
-      "description": "Verified workspace owner profile for optional Cloud Firestore synchronization.",
+      "description": "Verified workspace owner profile for Cloud Firestore synchronization.",
       "type": "object",
       "properties": {
         "email": { "type": "string" },
@@ -97,6 +97,77 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "moduleType", "recordId", "payload", "updatedAt"]
+    },
+    "WorkspaceMeta": {
+      "title": "WorkspaceMeta",
+      "description": "Shared RT workspace metadata owned by Super Admin for real-time cross-device sync.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "namaRt": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "namaRt", "createdAt", "updatedAt"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Membership record for a verified Google user connected to the shared RT workspace.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "memberUid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "role": { "type": "string", "enum": ["super_admin", "ketua_rt", "sekretaris", "bendahara", "pengurus", "warga"] },
+        "status": { "type": "string", "enum": ["aktif", "nonaktif"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "memberUid", "displayName", "role", "status", "createdAt", "updatedAt"]
+    },
+    "WorkspaceLiveSection": {
+      "title": "WorkspaceLiveSection",
+      "description": "Non-PII real-time broadcast section (settings/branding, approved kas, announcements/agenda, polling counts, umkm, environment) synced to all connected citizens.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "sectionId": { "type": "string", "enum": ["settings", "kas", "community", "democracy", "umkm", "lingkungan"] },
+        "updatedByUid": { "type": "string" },
+        "updatedByName": { "type": "string" },
+        "items": { "type": "array" },
+        "meta": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "sectionId", "updatedByUid", "updatedByName", "items", "meta", "updatedAt"]
+    },
+    "WorkspaceStaffBundle": {
+      "title": "WorkspaceStaffBundle",
+      "description": "PII-protected operational bundle readable and writable only by Super Admin and promoted RT staff.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "bundleId": { "type": "string", "enum": ["warga", "kas_all", "service", "security", "complaints", "votes", "members_auth", "logs"] },
+        "updatedByUid": { "type": "string" },
+        "items": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "bundleId", "updatedByUid", "items", "updatedAt"]
+    },
+    "CitizenRequest": {
+      "title": "CitizenRequest",
+      "description": "Citizen-submitted request (surat, pengaduan, sos, vote, lingkungan, or self_profile) routed to RT staff.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "submittedByUid": { "type": "string" },
+        "requestType": { "type": "string", "enum": ["surat", "pengaduan", "sos", "vote", "self_profile", "lingkungan"] },
+        "recordId": { "type": "string" },
+        "payload": { "type": "object" },
+        "status": { "type": "string", "enum": ["pending", "processed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "submittedByUid", "requestType", "recordId", "payload", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -123,6 +194,26 @@
     "/users/{userId}/rt_modules/{docKey}": {
       "schema": { "$ref": "#/entities/ModuleDocument" },
       "description": "All other RT operational module records (surat, sos, lingkungan, pengaduan, polling, votes, pengumuman, kegiatan, umkm, logs)."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/WorkspaceMeta" },
+      "description": "Shared RT workspace root document."
+    },
+    "/workspaces/{workspaceId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Connected staff and citizen membership records."
+    },
+    "/workspaces/{workspaceId}/live/{sectionId}": {
+      "schema": { "$ref": "#/entities/WorkspaceLiveSection" },
+      "description": "Real-time non-PII RT data sections streamed to all active workspace members."
+    },
+    "/workspaces/{workspaceId}/staff_sync/{bundleId}": {
+      "schema": { "$ref": "#/entities/WorkspaceStaffBundle" },
+      "description": "PII-isolated operational bundles restricted to Super Admin and active RT staff."
+    },
+    "/workspaces/{workspaceId}/citizen_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/CitizenRequest" },
+      "description": "Citizen-submitted forms and votes queued for real-time RT staff processing."
     }
   }
 }

@@ -96,6 +96,9 @@ fun SmartRtApp(viewModel: SmartRtViewModel) {
   val firebaseAuthUid by viewModel.firebaseAuthUid.collectAsStateWithLifecycle()
   val cloudSyncBusy by viewModel.cloudSyncBusy.collectAsStateWithLifecycle()
   val cloudSyncStatus by viewModel.cloudSyncStatus.collectAsStateWithLifecycle()
+  val isLiveSyncActive by viewModel.isLiveSyncActive.collectAsStateWithLifecycle()
+  val workspaceStatus by viewModel.workspaceStatus.collectAsStateWithLifecycle()
+  val workspaceMembers by viewModel.workspaceMembers.collectAsStateWithLifecycle()
   val pushNotifEnabled by viewModel.pushNotifEnabled.collectAsStateWithLifecycle()
   val destination by viewModel.destination.collectAsStateWithLifecycle()
   val region by viewModel.regionInfo.collectAsStateWithLifecycle()
@@ -186,9 +189,13 @@ fun SmartRtApp(viewModel: SmartRtViewModel) {
       publicPengumuman = publicPengumuman,
       publicKegiatan = publicKegiatan,
       availableUpdate = availableUpdate,
+      isLiveSyncActive = isLiveSyncActive,
+      workspaceStatus = workspaceStatus,
+      liveSyncBusy = cloudSyncBusy,
       isLoading = loginLoading,
       errorMessage = loginError,
       noticeMessage = loginNotice,
+      onConnectLiveWorkspace = { viewModel.connectLiveWorkspace(context) },
       onDownloadUpdate = openUpdateInBrowser,
       onDismissUpdate = viewModel::dismissUpdateBanner,
       onLogin = { username, pass ->
@@ -284,6 +291,9 @@ fun SmartRtApp(viewModel: SmartRtViewModel) {
             cloudSyncConnected = firebaseAuthUid != null,
             cloudSyncBusy = cloudSyncBusy,
             cloudSyncStatus = cloudSyncStatus,
+            isLiveSyncActive = isLiveSyncActive,
+            workspaceStatus = workspaceStatus,
+            workspaceMembers = workspaceMembers,
             githubRepo = githubRepoSetting,
             availableUpdate = availableUpdate,
             updateCheckBusy = updateCheckBusy,
@@ -299,6 +309,7 @@ fun SmartRtApp(viewModel: SmartRtViewModel) {
             onRequestNotifPermission = requestNotifPermission,
             onTestBackgroundNotification = viewModel::triggerBackgroundTestNotification,
             onConnectAndSyncFirestore = { viewModel.connectAndSyncFirestore(context) },
+            onUpdateWorkspaceMemberRole = viewModel::updateWorkspaceMemberRole,
             onRestoreFromFirestore = { viewModel.restoreFromFirestore(context) },
             onDisconnectFirestore = { viewModel.disconnectFirestoreSync(context) },
             onBack = { viewModel.navigateBackToDashboard() },

@@ -30,7 +30,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Campaign
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
@@ -49,10 +50,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,8 +72,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.data.AppUpdateInfo
 import com.example.data.BrandingConfig
 import com.example.data.KegiatanEntity
@@ -92,6 +91,8 @@ import com.example.ui.theme.ChampagneGoldDeep
 import com.example.ui.theme.ChampagneGoldLight
 import com.example.ui.theme.CoralRed
 import com.example.ui.theme.CoralRedBg
+import com.example.ui.theme.EmeraldGreen
+import com.example.ui.theme.EmeraldGreenBg
 import com.example.ui.theme.GoldBorderMedium
 import com.example.ui.theme.GoldBorderStrong
 import com.example.ui.theme.GoldBorderSubtle
@@ -101,6 +102,7 @@ import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianInput
 import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.WarmMuted
+import kotlinx.coroutines.launch
 
 @Composable
 fun LoginScreen(
@@ -110,9 +112,13 @@ fun LoginScreen(
   publicPengumuman: List<PengumumanEntity>,
   publicKegiatan: List<KegiatanEntity>,
   availableUpdate: AppUpdateInfo?,
+  isLiveSyncActive: Boolean,
+  workspaceStatus: String?,
+  liveSyncBusy: Boolean,
   isLoading: Boolean,
   errorMessage: String?,
   noticeMessage: String?,
+  onConnectLiveWorkspace: () -> Unit,
   onDownloadUpdate: (AppUpdateInfo) -> Unit,
   onDismissUpdate: () -> Unit,
   onLogin: (username: String, password: String) -> Unit,
@@ -121,16 +127,15 @@ fun LoginScreen(
   var username by remember { mutableStateOf("") }
   var password by remember { mutableStateOf("") }
   var passwordVisible by remember { mutableStateOf(false) }
-  var showLoginDialog by remember { mutableStateOf(false) }
   var showCredentialsGuide by remember { mutableStateOf(false) }
 
-  LaunchedEffect(errorMessage, noticeMessage) {
-    if (!errorMessage.isNullOrBlank() || !noticeMessage.isNullOrBlank()) {
-      showLoginDialog = true
+  val scrollState = rememberScrollState()
+  val coroutineScope = rememberCoroutineScope()
+  val scrollToLoginForm: () -> Unit = {
+    coroutineScope.launch {
+      scrollState.animateScrollTo(0)
     }
   }
-
-  val scrollState = rememberScrollState()
 
   BoxWithConstraints(
     modifier = Modifier
@@ -171,7 +176,7 @@ fun LoginScreen(
     ) {
       LandingTopHeader(
         branding = branding,
-        onOpenLogin = { showLoginDialog = true },
+        onOpenLogin = scrollToLoginForm,
         modifier = if (isWide) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().widthIn(max = 560.dp),
       )
 
@@ -202,18 +207,46 @@ fun LoginScreen(
               subtitle = branding.kasPublicSubtitle,
               maxRecentItems = 6,
             )
+            InformasiPengumumanSection(
+              region = region,
+              branding = branding,
+              pengumuman = publicPengumuman,
+              kegiatan = publicKegiatan,
+              onOpenLogin = scrollToLoginForm,
+            )
           }
 
           Column(
             modifier = Modifier.weight(0.95f),
             verticalArrangement = Arrangement.spacedBy(16.dp),
           ) {
-            InformasiPengumumanSection(
+            LoginFormCard(
               region = region,
               branding = branding,
-              pengumuman = publicPengumuman,
-              kegiatan = publicKegiatan,
-              onOpenLogin = { showLoginDialog = true },
+              username = username,
+              password = password,
+              passwordVisible = passwordVisible,
+              isLoading = isLoading,
+              errorMessage = errorMessage,
+              noticeMessage = noticeMessage,
+              onUsernameChange = {
+                username = it
+                onClearError()
+              },
+              onPasswordChange = {
+                password = it
+                onClearError()
+              },
+              onTogglePasswordVisibility = { passwordVisible = !passwordVisible },
+              onSubmit = { onLogin(username, password) },
+              onOpenGuide = { showCredentialsGuide = true },
+            )
+            LiveWorkspaceSyncBanner(
+              isLiveSyncActive = isLiveSyncActive,
+              workspaceStatus = workspaceStatus,
+              isBusy = liveSyncBusy,
+              onConnect = onConnectLiveWorkspace,
+              modifier = Modifier.fillMaxWidth(),
             )
           }
         }
@@ -225,6 +258,36 @@ fun LoginScreen(
           verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
           AurumLandingHero(region = region, branding = branding)
+
+          LoginFormCard(
+            region = region,
+            branding = branding,
+            username = username,
+            password = password,
+            passwordVisible = passwordVisible,
+            isLoading = isLoading,
+            errorMessage = errorMessage,
+            noticeMessage = noticeMessage,
+            onUsernameChange = {
+              username = it
+              onClearError()
+            },
+            onPasswordChange = {
+              password = it
+              onClearError()
+            },
+            onTogglePasswordVisibility = { passwordVisible = !passwordVisible },
+            onSubmit = { onLogin(username, password) },
+            onOpenGuide = { showCredentialsGuide = true },
+          )
+
+          LiveWorkspaceSyncBanner(
+            isLiveSyncActive = isLiveSyncActive,
+            workspaceStatus = workspaceStatus,
+            isBusy = liveSyncBusy,
+            onConnect = onConnectLiveWorkspace,
+            modifier = Modifier.fillMaxWidth(),
+          )
 
           RealtimeKasDashboardCard(
             summary = publicKas,
@@ -239,60 +302,9 @@ fun LoginScreen(
             branding = branding,
             pengumuman = publicPengumuman,
             kegiatan = publicKegiatan,
-            onOpenLogin = { showLoginDialog = true },
+            onOpenLogin = scrollToLoginForm,
           )
         }
-      }
-    }
-  }
-
-  if (showLoginDialog) {
-    Dialog(
-      onDismissRequest = {
-        if (!isLoading) {
-          onClearError()
-          showLoginDialog = false
-        }
-      },
-      properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-      Box(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 18.dp, vertical = 24.dp),
-        contentAlignment = Alignment.Center,
-      ) {
-        LoginFormCard(
-          region = region,
-          branding = branding,
-          username = username,
-          password = password,
-          passwordVisible = passwordVisible,
-          isLoading = isLoading,
-          errorMessage = errorMessage,
-          noticeMessage = noticeMessage,
-          onUsernameChange = {
-            username = it
-            onClearError()
-          },
-          onPasswordChange = {
-            password = it
-            onClearError()
-          },
-          onTogglePasswordVisibility = { passwordVisible = !passwordVisible },
-          onSubmit = { onLogin(username, password) },
-          onOpenGuide = { showCredentialsGuide = true },
-          onDismiss = {
-            if (!isLoading) {
-              onClearError()
-              showLoginDialog = false
-            }
-          },
-          modifier = Modifier
-            .widthIn(max = 480.dp)
-            .heightIn(max = 680.dp)
-            .verticalScroll(rememberScrollState()),
-        )
       }
     }
   }
@@ -303,7 +315,6 @@ fun LoginScreen(
         username = demoUser
         onClearError()
         showCredentialsGuide = false
-        showLoginDialog = true
       },
       onDismiss = { showCredentialsGuide = false },
     )
@@ -382,11 +393,106 @@ private fun LandingTopHeader(
 }
 
 @Composable
+private fun LiveWorkspaceSyncBanner(
+  isLiveSyncActive: Boolean,
+  workspaceStatus: String?,
+  isBusy: Boolean,
+  onConnect: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  AurumCard(
+    modifier = modifier,
+    cornerRadius = 18.dp,
+    borderColor = if (isLiveSyncActive) EmeraldGreen.copy(alpha = 0.45f) else GoldBorderMedium,
+    contentPadding = PaddingValues(14.dp),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth(),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = if (isLiveSyncActive) EmeraldGreenBg else ChampagneGold.copy(alpha = 0.14f),
+          modifier = Modifier.size(42.dp),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = if (isLiveSyncActive) Icons.Rounded.CloudDone else Icons.Rounded.CloudSync,
+              contentDescription = "Status Live Sync RT",
+              tint = if (isLiveSyncActive) EmeraldGreen else ChampagneGoldBright,
+            )
+          }
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          Text(
+            text = if (isLiveSyncActive) "Live Sync RT 32 Aktif" else "Sinkronisasi Data RT Otomatis",
+            style = MaterialTheme.typography.titleSmall,
+            color = if (isLiveSyncActive) EmeraldGreen else ChampagneGoldBright,
+            fontWeight = FontWeight.Bold,
+          )
+          Text(
+            text = workspaceStatus ?: if (isLiveSyncActive) {
+              "Perubahan Kas, Pengumuman & Jadwal dari Pengurus terupdate otomatis."
+            } else {
+              "Hubungkan 1x dengan akun Google agar data warga, kas & jadwal selalu sinkron langsung."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = WarmMuted,
+          )
+        }
+      }
+      if (!isLiveSyncActive) {
+        if (isBusy) {
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(48.dp),
+            contentAlignment = Alignment.Center,
+          ) {
+            CircularProgressIndicator(
+              color = ChampagneGold,
+              modifier = Modifier.size(24.dp),
+              strokeWidth = 2.5.dp,
+            )
+          }
+        } else {
+          AurumGoldButton(
+            text = "Aktifkan Live Sync RT",
+            onClick = onConnect,
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("connect_live_sync_login_button"),
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
 private fun AurumLandingHero(
   region: RegionInfo,
   branding: BrandingConfig,
 ) {
   Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Surface(
+      color = ChampagneGold.copy(alpha = 0.12f),
+      shape = RoundedCornerShape(999.dp),
+      border = BorderStroke(1.dp, GoldBorderMedium),
+    ) {
+      Text(
+        text = branding.platformBadge,
+        style = MaterialTheme.typography.labelSmall,
+        color = ChampagneGoldLight,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+      )
+    }
+
     Text(
       text = buildAnnotatedString {
         append("${branding.heroHeadlineTop} ")
@@ -600,7 +706,6 @@ private fun LoginFormCard(
   onTogglePasswordVisibility: () -> Unit,
   onSubmit: () -> Unit,
   onOpenGuide: () -> Unit,
-  onDismiss: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   AurumCard(
@@ -626,27 +731,15 @@ private fun LoginFormCard(
           color = WarmMuted,
         )
       }
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        IconButton(
-          onClick = onOpenGuide,
-          modifier = Modifier.testTag("credentials_guide_button"),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.Info,
-            contentDescription = "Panduan Akun Awal",
-            tint = ChampagneGoldLight,
-          )
-        }
-        IconButton(
-          onClick = onDismiss,
-          modifier = Modifier.testTag("close_login_dialog_button"),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.Close,
-            contentDescription = "Tutup Jendela Login",
-            tint = WarmMuted,
-          )
-        }
+      IconButton(
+        onClick = onOpenGuide,
+        modifier = Modifier.testTag("credentials_guide_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Info,
+          contentDescription = "Panduan Akun Awal",
+          tint = ChampagneGoldLight,
+        )
       }
     }
 

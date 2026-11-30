@@ -55,6 +55,7 @@ import com.example.data.SmartRtNotificationHelper
 import com.example.data.UserEntity
 import com.example.data.UserRole
 import com.example.data.WargaEntity
+import com.example.data.WorkspaceMemberRemote
 import com.example.ui.components.AppUpdateSettingsCard
 import com.example.ui.components.AurumCard
 import com.example.ui.components.AurumGoldButton
@@ -84,6 +85,9 @@ fun UsersAndSettingsScreen(
   cloudSyncConnected: Boolean,
   cloudSyncBusy: Boolean,
   cloudSyncStatus: String?,
+  isLiveSyncActive: Boolean,
+  workspaceStatus: String?,
+  workspaceMembers: List<WorkspaceMemberRemote>,
   githubRepo: String,
   availableUpdate: AppUpdateInfo?,
   updateCheckBusy: Boolean,
@@ -109,6 +113,7 @@ fun UsersAndSettingsScreen(
   onRequestNotifPermission: () -> Unit,
   onTestBackgroundNotification: () -> Unit,
   onConnectAndSyncFirestore: () -> Unit,
+  onUpdateWorkspaceMemberRole: (memberUid: String, newRole: String, newStatus: String) -> Unit,
   onRestoreFromFirestore: () -> Unit,
   onDisconnectFirestore: () -> Unit,
   onBack: () -> Unit,
@@ -483,10 +488,10 @@ fun UsersAndSettingsScreen(
       onDownloadUpdate = onDownloadUpdate,
     )
 
-    // Optional Cloud Firestore Backup & Restore
+    // Cloud Firestore Real-Time Shared RT Workspace & Backup
     AurumCard(
       modifier = Modifier.fillMaxWidth(),
-      borderColor = GoldBorderMedium,
+      borderColor = if (isLiveSyncActive) EmeraldGreen.copy(alpha = 0.5f) else GoldBorderMedium,
     ) {
       Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -494,19 +499,28 @@ fun UsersAndSettingsScreen(
       ) {
         Icon(Icons.Rounded.CloudSync, contentDescription = null, tint = ChampagneGoldLight)
         Text(
-          text = "Sinkronisasi Cloud Firestore (Opsional)",
+          text = "Live Sync RT & Cloud Firestore",
           style = MaterialTheme.typography.titleMedium,
           color = ChampagneGoldBright,
         )
       }
       Spacer(modifier = Modifier.height(6.dp))
       Text(
-        text = "Login harian tidak memerlukan akun Google/Email. Gunakan fitur opsional ini untuk mencadangkan atau memulihkan seluruh data RT (Warga, Kas, Surat, Pengumuman, Polling, Akun, & Teks Branding) ke Cloud Firestore.",
+        text = "Aktifkan untuk menyebarkan perubahan Kas, Warga, Pengumuman, Surat, Polling, Akun, & Teks Branding ke seluruh HP warga secara otomatis & real-time.",
         style = MaterialTheme.typography.bodySmall,
         color = WarmMuted,
       )
-      if (!cloudSyncStatus.isNullOrBlank()) {
+      if (!workspaceStatus.isNullOrBlank()) {
         Spacer(modifier = Modifier.height(8.dp))
+        Text(
+          text = workspaceStatus,
+          style = MaterialTheme.typography.bodySmall,
+          color = if (isLiveSyncActive) EmeraldGreen else ChampagneGoldLight,
+          fontWeight = FontWeight.SemiBold,
+        )
+      }
+      if (!cloudSyncStatus.isNullOrBlank()) {
+        Spacer(modifier = Modifier.height(4.dp))
         Text(
           text = cloudSyncStatus,
           style = MaterialTheme.typography.bodySmall,
@@ -523,9 +537,15 @@ fun UsersAndSettingsScreen(
         }
       } else {
         AurumGoldButton(
-          text = if (cloudSyncConnected) "Sinkronkan Ulang ke Firestore" else "Hubungkan & Backup ke Firestore",
+          text = if (cloudSyncConnected && isLiveSyncActive) {
+            "Sinkronkan Ulang Live RT & Backup"
+          } else {
+            "Aktifkan & Sinkronkan Live RT Bersama"
+          },
           onClick = onConnectAndSyncFirestore,
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("activate_live_sync_admin_button"),
         )
         Spacer(modifier = Modifier.height(8.dp))
         Row(
@@ -543,6 +563,86 @@ fun UsersAndSettingsScreen(
               onClick = onDisconnectFirestore,
               modifier = Modifier.weight(1f),
             )
+          }
+        }
+      }
+
+      if (workspaceMembers.isNotEmpty()) {
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(
+          text = "PERANGKAT GOOGLE TERHUBUNG (${workspaceMembers.size})",
+          style = MaterialTheme.typography.labelMedium,
+          color = ChampagneGoldLight,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          workspaceMembers.forEach { member ->
+            Surface(
+              color = ObsidianSurfaceHigh.copy(alpha = 0.7f),
+              shape = RoundedCornerShape(12.dp),
+              border = BorderStroke(1.dp, GoldBorderSubtle),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                      text = member.displayName,
+                      style = MaterialTheme.typography.titleSmall,
+                      color = IvoryText,
+                    )
+                    Text(
+                      text = "Peran Cloud: ${UserRole.fromKey(member.role).label}",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = WarmMuted,
+                    )
+                  }
+                  AurumStatusBadge(status = member.status)
+                }
+                if (member.role != UserRole.SUPER_ADMIN.key) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    AurumOutlinedButton(
+                      text = "Jadikan Pengurus",
+                      onClick = { onUpdateWorkspaceMemberRole(member.memberUid, UserRole.PENGURUS.key, "aktif") },
+                      modifier = Modifier.weight(1f),
+                    )
+                    AurumOutlinedButton(
+                      text = "Jadikan Warga",
+                      onClick = { onUpdateWorkspaceMemberRole(member.memberUid, UserRole.WARGA.key, "aktif") },
+                      modifier = Modifier.weight(1f),
+                    )
+                  }
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    AurumOutlinedButton(
+                      text = "Ketua RT",
+                      onClick = { onUpdateWorkspaceMemberRole(member.memberUid, UserRole.KETUA_RT.key, "aktif") },
+                      modifier = Modifier.weight(1f),
+                    )
+                    AurumOutlinedButton(
+                      text = if (member.status == "aktif") "Nonaktifkan" else "Aktifkan",
+                      onClick = {
+                        val nextStatus = if (member.status == "aktif") "nonaktif" else "aktif"
+                        onUpdateWorkspaceMemberRole(member.memberUid, member.role, nextStatus)
+                      },
+                      modifier = Modifier.weight(1f),
+                    )
+                  }
+                }
+              }
+            }
           }
         }
       }

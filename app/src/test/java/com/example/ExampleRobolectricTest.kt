@@ -13,6 +13,13 @@ import com.example.data.SmartRtDatabase
 import com.example.data.SmartRtRepository
 import com.example.data.UserRole
 import com.example.data.WargaEntity
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.unit.dp
+import com.example.ui.screens.LoginScreen
+import com.example.ui.theme.SmartRtTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -20,6 +27,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -28,6 +36,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class ExampleRobolectricTest {
+
+  @get:Rule
+  val composeTestRule = createComposeRule()
 
   private lateinit var db: SmartRtDatabase
   private lateinit var repo: SmartRtRepository
@@ -249,5 +260,49 @@ class ExampleRobolectricTest {
       currentVersionCode = 112,
     )
     assertNull(noUpdate)
+  }
+
+  @Test
+  fun `login screen renders kas rt, pengumuman, live sync banner, and inline login form without collapsing`() {
+    val branding = runBlocking { repo.observeBrandingConfig().first() }
+    val kas = runBlocking { repo.observePublicKas().first() }
+    val pengumuman = runBlocking { repo.observePengumuman().first() }
+    val kegiatan = runBlocking { repo.observeKegiatan().first() }
+
+    composeTestRule.setContent {
+      SmartRtTheme {
+        LoginScreen(
+          region = RegionInfo(),
+          branding = branding,
+          publicKas = kas,
+          publicPengumuman = pengumuman,
+          publicKegiatan = kegiatan,
+          availableUpdate = null,
+          isLiveSyncActive = false,
+          workspaceStatus = null,
+          liveSyncBusy = false,
+          isLoading = false,
+          errorMessage = null,
+          noticeMessage = null,
+          onConnectLiveWorkspace = {},
+          onDownloadUpdate = {},
+          onDismissUpdate = {},
+          onLogin = { _, _ -> },
+          onClearError = {},
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithText("SMART RT").assertExists()
+    composeTestRule.onNodeWithText(branding.loginWelcomeTitle).assertExists()
+    composeTestRule.onNodeWithTag("login_identifier_input").assertExists().assertWidthIsAtLeast(180.dp)
+    composeTestRule.onNodeWithTag("login_password_input").assertExists().assertWidthIsAtLeast(180.dp)
+    composeTestRule.onNodeWithTag("login_submit_button").assertExists().assertWidthIsAtLeast(180.dp)
+    composeTestRule.onNodeWithTag("credentials_guide_button").assertExists()
+    composeTestRule.onNodeWithText("Sinkronisasi Data RT Otomatis").assertExists()
+    composeTestRule.onNodeWithTag("connect_live_sync_login_button").assertExists().assertWidthIsAtLeast(180.dp)
+    composeTestRule.onNodeWithText(branding.kasPublicTitle).assertExists()
+    composeTestRule.onNodeWithText("INFORMASI & PENGUMUMAN").assertExists()
   }
 }

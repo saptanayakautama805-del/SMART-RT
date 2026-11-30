@@ -795,8 +795,23 @@ class SmartRtRepository(
     logActivity(actor, "Restore Cloud Firestore", "Memulihkan ${snapshot.warga.size} warga & ${snapshot.kas.size} transaksi kas")
   }
 
+  suspend fun buildLiveWorkspacePayloads(): Map<String, Pair<List<Map<String, Any?>>, Map<String, Any?>>> =
+    WorkspaceSyncMapper.buildLivePayloads(dao)
+
+  suspend fun buildStaffWorkspaceBundles(): Map<String, List<Map<String, Any?>>> =
+    WorkspaceSyncMapper.buildStaffBundles(dao)
+
+  suspend fun applyLiveWorkspaceSection(section: LiveWorkspaceSection) =
+    WorkspaceSyncMapper.applyLiveSection(dao, section)
+
+  suspend fun applyStaffWorkspaceBundle(bundle: StaffSyncBundle) =
+    WorkspaceSyncMapper.applyStaffBundle(dao, bundle)
+
+  suspend fun applyIncomingCitizenRequest(req: CitizenRequestRemote): Boolean =
+    WorkspaceSyncMapper.applyCitizenRequest(dao, req)
+
   // ==================== MODULE MUTATIONS ====================
-  suspend fun saveWarga(actor: UserEntity, item: WargaEntity, isNew: Boolean) {
+  suspend fun saveWarga(actor: UserEntity, item: WargaEntity, isNew: Boolean): WargaEntity {
     val role = UserRole.fromKey(actor.role)
     if (role == UserRole.WARGA) {
       requirePermission(actor, "warga.write_self")
@@ -814,7 +829,7 @@ class SmartRtRepository(
       )
       dao.upsertWarga(selfUpdated)
       logActivity(actor, "Update Profil Warga Mandiri", "WargaID: ${selfUpdated.wargaId}")
-      return
+      return selfUpdated
     }
 
     requirePermission(actor, "warga.write")
@@ -827,6 +842,7 @@ class SmartRtRepository(
     } else item
     dao.upsertWarga(finalItem)
     logActivity(actor, if (isNew) "Tambah E-Demografi" else "Edit E-Demografi", "WargaID: ${finalItem.wargaId}")
+    return finalItem
   }
 
   suspend fun deleteWarga(actor: UserEntity, wargaId: String) {
@@ -835,7 +851,7 @@ class SmartRtRepository(
     logActivity(actor, "Hapus E-Demografi", "WargaID: $wargaId")
   }
 
-  suspend fun savePengajuanSurat(actor: UserEntity, item: PengajuanSuratEntity, isNew: Boolean) {
+  suspend fun savePengajuanSurat(actor: UserEntity, item: PengajuanSuratEntity, isNew: Boolean): PengajuanSuratEntity {
     val role = UserRole.fromKey(actor.role)
     requirePermission(actor, if (isNew) "surat.create" else "surat.manage")
     if (item.jenisSurat.isBlank() || item.keperluan.isBlank()) {
@@ -857,6 +873,7 @@ class SmartRtRepository(
     } else item
     dao.upsertPengajuanSurat(finalItem)
     logActivity(actor, if (isNew) "Tambah E-Service" else "Edit E-Service", "PengajuanID: ${finalItem.pengajuanId}")
+    return finalItem
   }
 
   suspend fun deletePengajuanSurat(actor: UserEntity, id: String) {
@@ -919,7 +936,7 @@ class SmartRtRepository(
     logActivity(actor, "$nextStatus Transaksi Kas", "TransaksiID: $transaksiId (${SecurityUtils.formatRupiah(tx.nominal)})")
   }
 
-  suspend fun saveSos(actor: UserEntity, item: SosLaporanEntity, isNew: Boolean) {
+  suspend fun saveSos(actor: UserEntity, item: SosLaporanEntity, isNew: Boolean): SosLaporanEntity {
     val role = UserRole.fromKey(actor.role)
     requirePermission(actor, if (isNew) "sos.create" else "sos.manage")
     if (item.lokasi.isBlank()) throw IllegalArgumentException("Lokasi kejadian wajib diisi.")
@@ -936,6 +953,7 @@ class SmartRtRepository(
     } else item
     dao.upsertSos(finalItem)
     logActivity(actor, if (isNew) "Tambah E-Security" else "Edit E-Security", "SOS_ID: ${finalItem.sosId}")
+    return finalItem
   }
 
   suspend fun deleteSos(actor: UserEntity, id: String) {
@@ -944,7 +962,7 @@ class SmartRtRepository(
     logActivity(actor, "Hapus E-Security", "SOS_ID: $id")
   }
 
-  suspend fun saveLingkungan(actor: UserEntity, item: LingkunganEntity, isNew: Boolean) {
+  suspend fun saveLingkungan(actor: UserEntity, item: LingkunganEntity, isNew: Boolean): LingkunganEntity {
     val role = UserRole.fromKey(actor.role)
     requirePermission(actor, if (isNew) "lingkungan.create" else "lingkungan.manage")
     if (item.jenisLaporan.isBlank() || item.keterangan.isBlank()) {
@@ -960,6 +978,7 @@ class SmartRtRepository(
     } else item
     dao.upsertLingkungan(finalItem)
     logActivity(actor, if (isNew) "Tambah E-Environment" else "Edit E-Environment", "LaporanID: ${finalItem.laporanId}")
+    return finalItem
   }
 
   suspend fun deleteLingkungan(actor: UserEntity, id: String) {
@@ -968,7 +987,7 @@ class SmartRtRepository(
     logActivity(actor, "Hapus E-Environment", "LaporanID: $id")
   }
 
-  suspend fun savePengaduan(actor: UserEntity, item: PengaduanEntity, isNew: Boolean) {
+  suspend fun savePengaduan(actor: UserEntity, item: PengaduanEntity, isNew: Boolean): PengaduanEntity {
     val role = UserRole.fromKey(actor.role)
     requirePermission(actor, if (isNew) "pengaduan.create" else "pengaduan.manage")
     if (item.judul.isBlank() || item.isi.isBlank()) {
@@ -984,6 +1003,7 @@ class SmartRtRepository(
     } else item
     dao.upsertPengaduan(finalItem)
     logActivity(actor, if (isNew) "Tambah E-Complaint" else "Edit E-Complaint", "AduanID: ${finalItem.aduanId}")
+    return finalItem
   }
 
   suspend fun deletePengaduan(actor: UserEntity, id: String) {
@@ -1025,7 +1045,7 @@ class SmartRtRepository(
     logActivity(actor, "Hapus E-Democracy", "PollingID: $id")
   }
 
-  suspend fun castVote(actor: UserEntity, pollingId: String, choice: String) {
+  suspend fun castVote(actor: UserEntity, pollingId: String, choice: String): SuaraPollingEntity {
     requirePermission(actor, "polling.vote")
     if (actor.wargaId.isBlank()) {
       throw IllegalStateException("Akun belum ditautkan ke data E-Demografi. Hubungi pengurus RT.")
@@ -1046,16 +1066,16 @@ class SmartRtRepository(
     if (dao.countCitizenVote(pollingId, actor.wargaId) > 0) {
       throw IllegalStateException("Satu akun warga hanya dapat memberikan satu suara untuk polling ini.")
     }
-    dao.insertVote(
-      SuaraPollingEntity(
-        voteId = SecurityUtils.generateId("VOT"),
-        pollingId = pollingId,
-        wargaId = actor.wargaId,
-        pilihan = choice,
-        tanggal = today,
-      ),
+    val vote = SuaraPollingEntity(
+      voteId = SecurityUtils.generateId("VOT"),
+      pollingId = pollingId,
+      wargaId = actor.wargaId,
+      pilihan = choice,
+      tanggal = today,
     )
+    dao.insertVote(vote)
     logActivity(actor, "Vote Polling", poll.judul)
+    return vote
   }
 
   suspend fun savePengumuman(actor: UserEntity, judul: String, isi: String, status: String) {

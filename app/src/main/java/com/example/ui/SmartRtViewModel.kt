@@ -38,7 +38,10 @@ import com.example.data.UmkmEntity
 import com.example.data.UserEntity
 import com.example.data.UserRole
 import com.example.data.WargaEntity
+import com.example.data.WorkspaceJoinStatus
+import com.example.data.WorkspaceMemberRemote
 import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -74,6 +77,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   }
 
   private var firestoreSyncJob: Job? = null
+  private val liveSyncJobs = mutableListOf<Job>()
   private var pendingTargetModule: RtModule? = null
 
   private val _isSeedReady = MutableStateFlow(false)
@@ -90,6 +94,21 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
 
   private val _cloudSyncStatus = MutableStateFlow<String?>(null)
   val cloudSyncStatus: StateFlow<String?> = _cloudSyncStatus.asStateFlow()
+
+  private val _workspaceStatus = MutableStateFlow<String?>(null)
+  val workspaceStatus: StateFlow<String?> = _workspaceStatus.asStateFlow()
+
+  private val _workspaceOwnerId = MutableStateFlow<String?>(null)
+  val workspaceOwnerId: StateFlow<String?> = _workspaceOwnerId.asStateFlow()
+
+  private val _workspaceRole = MutableStateFlow<String?>(null)
+  val workspaceRole: StateFlow<String?> = _workspaceRole.asStateFlow()
+
+  private val _workspaceMembers = MutableStateFlow<List<WorkspaceMemberRemote>>(emptyList())
+  val workspaceMembers: StateFlow<List<WorkspaceMemberRemote>> = _workspaceMembers.asStateFlow()
+
+  private val _isLiveSyncActive = MutableStateFlow(false)
+  val isLiveSyncActive: StateFlow<Boolean> = _isLiveSyncActive.asStateFlow()
 
   private val _destination = MutableStateFlow<AppDestination>(AppDestination.Dashboard)
   val destination: StateFlow<AppDestination> = _destination.asStateFlow()
@@ -427,10 +446,17 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
         }
       }
 
-      if (FirebaseApp.getApps(ctx).isNotEmpty()) {
-        _firebaseAuthUid.value = FirebaseAuthHelper.currentFirebaseUser()?.uid
-      }
       _isSeedReady.value = true
+
+      if (FirebaseApp.getApps(ctx).isNotEmpty()) {
+        val fbUser = FirebaseAuthHelper.currentFirebaseUser()
+          ?: FirebaseAuthHelper.attemptAutoSignIn(ctx).getOrNull()
+        if (fbUser != null) {
+          _firebaseAuthUid.value = fbUser.uid
+          val isSa = UserRole.fromKey(_currentUser.value?.role) == UserRole.SUPER_ADMIN
+          joinAndStartLiveWorkspace(fbUser, createIfAdmin = isSa, silent = true)
+        }
+      }
 
       // Automatically check GitHub Releases for a newer APK when repository is configured
       val repoSlug = AppUpdateChecker.resolveConfiguredRepo(ctx)
@@ -480,6 +506,17 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
         } else {
           AppDestination.Dashboard
         }
+        if (FirebaseApp.getApps(getApplication()).isNotEmpty()) {
+          val fbUser = FirebaseAuthHelper.currentFirebaseUser()
+          if (fbUser != null) {
+            _firebaseAuthUid.value = fbUser.uid
+            joinAndStartLiveWorkspace(
+              fbUser = fbUser,
+              createIfAdmin = UserRole.fromKey(user.role) == UserRole.SUPER_ADMIN,
+              silent = true,
+            )
+          }
+        }
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -487,6 +524,307 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
       } finally {
         _loginLoading.value = false
       }
+    }
+  }
+
+  private fun cancelLiveSyncJobs() {
+    liveSyncJobs.forEach { it.cancel() }
+    liveSyncJobs.clear()
+  }
+
+  fun connectLiveWorkspace(activityContext: Context) {
+    val syncRepo = firebaseSyncRepository ?: run {
+      _feedback.value = FeedbackBanner("Firebase belum terkonfigurasi pada build APK ini.", isError = true)
+      return
+    }
+    viewModelScope.launch {
+      _cloudSyncBusy.value = true
+      try {
+        val existingFb = FirebaseAuthHelper.currentFirebaseUser()
+        val fbUser = existingFb ?: FirebaseAuthHelper.signInWithGoogle(activityContext).getOrElse { err ->
+          if (err !is AuthCancelledException) {
+            _feedback.value = FeedbackBanner(err.message ?: "Gagal menghubungkan Live Sync RT.", isError = true)
+          }
+          return@launch
+        }
+        _firebaseAuthUid.value = fbUser.uid
+        val isSa = UserRole.fromKey(_currentUser.value?.role) == UserRole.SUPER_ADMIN
+        joinAndStartLiveWorkspace(fbUser, createIfAdmin = isSa, silent = false)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        _feedback.value = FeedbackBanner(e.message ?: "Gagal mengaktifkan Live Sync RT.", isError = true)
+      } finally {
+        _cloudSyncBusy.value = false
+      }
+    }
+  }
+
+  private suspend fun joinAndStartLiveWorkspace(
+    fbUser: FirebaseUser,
+    createIfAdmin: Boolean,
+    silent: Boolean,
+  ) {
+    val syncRepo = firebaseSyncRepository ?: return
+    val displayName = _currentUser.value?.nama
+      ?: fbUser.displayName
+      ?: fbUser.email
+      ?: "Warga RT 32"
+    val joinResult = syncRepo.ensureWorkspaceJoinedOrOwned(
+      uid = fbUser.uid,
+      displayName = displayName,
+      namaRt = regionInfo.value.namaRt,
+      createIfMissingAsAdmin = createIfAdmin,
+    )
+    joinResult.onFailure { err ->
+      _isLiveSyncActive.value = false
+      _workspaceStatus.value = err.message ?: "Gagal terhubung ke Live Sync RT."
+      if (!silent) {
+        _feedback.value = FeedbackBanner(_workspaceStatus.value!!, isError = true)
+      }
+      return
+    }
+
+    when (val status = joinResult.getOrNull()) {
+      is WorkspaceJoinStatus.NotInitializedYet, null -> {
+        _isLiveSyncActive.value = false
+        _workspaceOwnerId.value = null
+        _workspaceRole.value = null
+        _workspaceStatus.value = "Workspace Live RT 32 belum diinisialisasi Super Admin."
+        if (!silent) {
+          _feedback.value = FeedbackBanner(
+            "Super Admin RT 32 belum mengaktifkan Live Sync RT di Cloud Firestore.",
+            isError = true,
+          )
+        }
+      }
+
+      is WorkspaceJoinStatus.Connected -> {
+        if (!status.status.equals("aktif", ignoreCase = true)) {
+          _isLiveSyncActive.value = false
+          _workspaceOwnerId.value = status.ownerId
+          _workspaceRole.value = status.memberRole
+          _workspaceStatus.value = "Akses Live Sync akun Google ini dinonaktifkan Super Admin."
+          if (!silent) {
+            _feedback.value = FeedbackBanner(_workspaceStatus.value!!, isError = true)
+          }
+          return
+        }
+
+        _workspaceOwnerId.value = status.ownerId
+        _workspaceRole.value = status.memberRole
+        _isLiveSyncActive.value = true
+        val roleLabel = UserRole.fromKey(status.memberRole).label
+        _workspaceStatus.value = "Live Sync RT Aktif · Peran Cloud: $roleLabel"
+
+        if (status.ownerId == fbUser.uid && createIfAdmin) {
+          publishWorkspaceChangesInternal()
+        }
+        startLiveWorkspaceListeners(
+          uid = fbUser.uid,
+          ownerId = status.ownerId,
+          memberRole = status.memberRole,
+        )
+        if (!silent) {
+          _feedback.value = FeedbackBanner(
+            "Live Sync RT aktif ($roleLabel). Semua pembaruan data RT otomatis sinkron!",
+            isError = false,
+          )
+        }
+      }
+    }
+  }
+
+  private fun startLiveWorkspaceListeners(
+    uid: String,
+    ownerId: String,
+    memberRole: String,
+  ) {
+    val syncRepo = firebaseSyncRepository ?: return
+    cancelLiveSyncJobs()
+
+    val liveSectionIds = listOf("settings", "kas", "community", "democracy", "umkm", "lingkungan")
+    liveSectionIds.forEach { sectionId ->
+      liveSyncJobs += viewModelScope.launch {
+        syncRepo.observeLiveSection(sectionId)
+          .catch { err ->
+            if (err is CancellationException) throw err
+            _workspaceStatus.value = err.message ?: "Sinkronisasi $sectionId terhenti"
+          }
+          .collect { section ->
+            if (section != null) {
+              repository.applyLiveWorkspaceSection(section)
+              if (section.sectionId == "settings") {
+                val repoSlug = section.items
+                  .firstOrNull { it["kunci"] == "GITHUB_REPO" }
+                  ?.get("nilai")
+                  ?.toString()
+                  .orEmpty()
+                val normalized = AppUpdateChecker.normalizeRepoSlug(repoSlug)
+                val previous = AuthSessionManager.getGithubRepo(getApplication())
+                if (normalized.isNotBlank() && normalized != previous) {
+                  AuthSessionManager.setGithubRepo(getApplication(), normalized)
+                  checkForAppUpdate(manual = false)
+                }
+              }
+            }
+          }
+      }
+    }
+
+    val isStaffOrOwner = ownerId == uid || memberRole in setOf(
+      "super_admin", "ketua_rt", "sekretaris", "bendahara", "pengurus",
+    )
+    if (isStaffOrOwner) {
+      val staffBundles = listOf("warga", "kas_all", "service", "security", "complaints", "votes", "members_auth")
+      staffBundles.forEach { bundleId ->
+        liveSyncJobs += viewModelScope.launch {
+          syncRepo.observeStaffBundle(bundleId)
+            .catch { err ->
+              if (err is CancellationException) throw err
+              _workspaceStatus.value = err.message ?: "Sinkronisasi staf $bundleId terhenti"
+            }
+            .collect { bundle ->
+              if (bundle != null) {
+                repository.applyStaffWorkspaceBundle(bundle)
+              }
+            }
+        }
+      }
+    }
+
+    if (ownerId == uid) {
+      liveSyncJobs += viewModelScope.launch {
+        syncRepo.observeWorkspaceMembers(ownerId)
+          .catch { err ->
+            if (err is CancellationException) throw err
+          }
+          .collect { members ->
+            _workspaceMembers.value = members
+          }
+      }
+
+      liveSyncJobs += viewModelScope.launch {
+        syncRepo.observeOwnerCitizenRequests(ownerId)
+          .catch { err ->
+            if (err is CancellationException) throw err
+          }
+          .collect { requests ->
+            val pending = requests.filter { it.status.equals("pending", ignoreCase = true) }
+            if (pending.isNotEmpty()) {
+              var appliedAny = false
+              pending.forEach { req ->
+                if (repository.applyIncomingCitizenRequest(req)) {
+                  appliedAny = true
+                }
+                syncRepo.markCitizenRequestProcessed(req.requestId)
+              }
+              if (appliedAny) {
+                publishWorkspaceChangesInternal(
+                  onlyLiveSections = setOf("lingkungan"),
+                  onlyStaffBundles = setOf("warga", "service", "security", "complaints", "votes"),
+                )
+              }
+            }
+          }
+      }
+    }
+  }
+
+  private fun canPublishToWorkspace(): Boolean {
+    val uid = _firebaseAuthUid.value ?: return false
+    val ownerId = _workspaceOwnerId.value ?: return false
+    if (ownerId == uid) return true
+    return _workspaceRole.value in setOf("super_admin", "ketua_rt", "sekretaris", "bendahara", "pengurus")
+  }
+
+  private fun triggerWorkspacePublish(
+    onlyLiveSections: Set<String>? = null,
+    onlyStaffBundles: Set<String>? = null,
+  ) {
+    if (!canPublishToWorkspace()) return
+    viewModelScope.launch {
+      publishWorkspaceChangesInternal(
+        onlyLiveSections = onlyLiveSections,
+        onlyStaffBundles = onlyStaffBundles,
+      )
+    }
+  }
+
+  private suspend fun publishWorkspaceChangesInternal(
+    onlyLiveSections: Set<String>? = null,
+    onlyStaffBundles: Set<String>? = null,
+  ) {
+    val uid = _firebaseAuthUid.value ?: return
+    val ownerId = _workspaceOwnerId.value ?: return
+    val syncRepo = firebaseSyncRepository ?: return
+    if (ownerId != uid && _workspaceRole.value !in setOf(
+        "super_admin", "ketua_rt", "sekretaris", "bendahara", "pengurus",
+      )
+    ) {
+      return
+    }
+    val actorName = _currentUser.value?.nama ?: "Pengurus RT 32"
+    val livePayloads = repository.buildLiveWorkspacePayloads()
+    livePayloads.forEach { (sectionId, pair) ->
+      if (onlyLiveSections == null || sectionId in onlyLiveSections) {
+        syncRepo.publishLiveSection(
+          ownerId = ownerId,
+          updatedByUid = uid,
+          updatedByName = actorName,
+          sectionId = sectionId,
+          items = pair.first,
+          meta = pair.second,
+        )
+      }
+    }
+    val staffBundles = repository.buildStaffWorkspaceBundles()
+    staffBundles.forEach { (bundleId, items) ->
+      if (onlyStaffBundles == null || bundleId in onlyStaffBundles) {
+        syncRepo.publishStaffBundle(
+          ownerId = ownerId,
+          updatedByUid = uid,
+          bundleId = bundleId,
+          items = items,
+        )
+      }
+    }
+  }
+
+  private suspend fun submitCitizenMutationRequest(
+    requestType: String,
+    recordId: String,
+    payload: Map<String, Any?>,
+  ) {
+    val uid = _firebaseAuthUid.value ?: return
+    val ownerId = _workspaceOwnerId.value ?: return
+    val syncRepo = firebaseSyncRepository ?: return
+    syncRepo.submitCitizenRequest(
+      ownerId = ownerId,
+      uid = uid,
+      requestId = SecurityUtils.generateId("REQ"),
+      requestType = requestType,
+      recordId = recordId,
+      payload = payload,
+    )
+  }
+
+  fun updateWorkspaceMemberRole(memberUid: String, newRole: String, newStatus: String) {
+    val actor = _currentUser.value ?: return
+    if (UserRole.fromKey(actor.role) != UserRole.SUPER_ADMIN) {
+      reportFeedback("Hanya Super Admin yang dapat mengubah peran Cloud Sync.", isError = true)
+      return
+    }
+    val syncRepo = firebaseSyncRepository ?: return
+    viewModelScope.launch {
+      syncRepo.updateWorkspaceMemberRole(memberUid, newRole, newStatus)
+        .onSuccess {
+          val roleLabel = UserRole.fromKey(newRole).label
+          reportFeedback("Peran Cloud Sync anggota diperbarui menjadi $roleLabel ($newStatus).")
+        }
+        .onFailure { err ->
+          reportFeedback(err.message ?: "Gagal mengubah peran anggota Cloud.", isError = true)
+        }
     }
   }
 
@@ -518,8 +856,9 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
         val snapshot = repository.buildWorkspaceSnapshot()
         val count = syncRepo.syncFullWorkspace(fbUser.uid, snapshot).getOrThrow()
         _cloudSyncStatus.value = "Tersinkron ke Firestore (${SecurityUtils.nowDateTime()}) · $count dokumen"
-        _feedback.value = FeedbackBanner("Backup $count dokumen RT ke Cloud Firestore berhasil.", isError = false)
         startMemberListener(fbUser.uid)
+        joinAndStartLiveWorkspace(fbUser, createIfAdmin = true, silent = true)
+        _feedback.value = FeedbackBanner("Live Sync RT aktif & $count dokumen berhasil disinkronkan ke Firestore.", isError = false)
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -549,6 +888,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
         val restored = syncRepo.restoreWorkspace(fbUser.uid).getOrThrow()
         repository.applyRestoredWorkspace(actor, restored)
         _cloudSyncStatus.value = "Dipulihkan dari Firestore (${SecurityUtils.nowDateTime()})"
+        joinAndStartLiveWorkspace(fbUser, createIfAdmin = true, silent = true)
         _feedback.value = FeedbackBanner(
           "Berhasil memulihkan ${restored.warga.size} data warga & ${restored.kas.size} transaksi kas dari Firestore.",
           isError = false,
@@ -566,11 +906,17 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   fun disconnectFirestoreSync(activityContext: Context) {
     firestoreSyncJob?.cancel()
     firestoreSyncJob = null
+    cancelLiveSyncJobs()
     viewModelScope.launch {
       if (FirebaseApp.getApps(activityContext).isNotEmpty()) {
         FirebaseAuthHelper.signOut(activityContext)
       }
       _firebaseAuthUid.value = null
+      _workspaceOwnerId.value = null
+      _workspaceRole.value = null
+      _workspaceMembers.value = emptyList()
+      _isLiveSyncActive.value = false
+      _workspaceStatus.value = "Live Sync RT diputus."
       _cloudSyncStatus.value = "Koneksi Cloud Firestore diputus (mode lokal tetap aktif)."
       _feedback.value = FeedbackBanner("Koneksi Cloud Firestore diputus.", isError = false)
     }
@@ -717,6 +1063,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
           )
         }
       }
+      triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("members_auth"))
       onDone()
     }
   }
@@ -729,18 +1076,21 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   ) {
     runAction("Pengaturan wilayah & publikasi Realtime Kas RT berhasil disimpan.") { actor ->
       repository.saveSettings(actor, publicKas, namaRt, kelurahan, kota)
+      triggerWorkspacePublish(onlyLiveSections = setOf("settings"), onlyStaffBundles = emptySet())
     }
   }
 
   fun saveBrandingConfig(branding: BrandingConfig) {
     runAction("Seluruh teks & identitas aplikasi berhasil diperbarui.") { actor ->
       repository.saveBrandingConfig(actor, branding)
+      triggerWorkspacePublish(onlyLiveSections = setOf("settings"), onlyStaffBundles = emptySet())
     }
   }
 
   fun resetBrandingConfig() {
     runAction("Teks aplikasi dikembalikan ke setelan awal RT 32 RW 07.") { actor ->
       repository.resetBrandingConfig(actor)
+      triggerWorkspacePublish(onlyLiveSections = setOf("settings"), onlyStaffBundles = emptySet())
     }
   }
 
@@ -760,6 +1110,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
     ) { actor ->
       repository.saveGithubRepo(actor, normalized)
       AuthSessionManager.setGithubRepo(getApplication(), normalized)
+      triggerWorkspacePublish(onlyLiveSections = setOf("settings"), onlyStaffBundles = emptySet())
       checkForAppUpdate(manual = true)
     }
   }
@@ -813,29 +1164,65 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   // Module Actions
   fun saveWarga(item: WargaEntity, isNew: Boolean, onDone: () -> Unit) {
     runAction(if (isNew) "Data warga ditambahkan." else "Data warga diperbarui.") { actor ->
-      repository.saveWarga(actor, item, isNew)
+      val saved = repository.saveWarga(actor, item, isNew)
+      if (UserRole.fromKey(actor.role) == UserRole.WARGA) {
+        submitCitizenMutationRequest(
+          requestType = "self_profile",
+          recordId = saved.wargaId,
+          payload = mapOf(
+            "wargaId" to saved.wargaId,
+            "noHp" to saved.noHp,
+            "alamat" to saved.alamat,
+          ),
+        )
+      } else {
+        triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("warga"))
+      }
       onDone()
     }
   }
 
   fun deleteWarga(wargaId: String) {
-    runAction("Data warga dihapus.") { actor -> repository.deleteWarga(actor, wargaId) }
+    runAction("Data warga dihapus.") { actor ->
+      repository.deleteWarga(actor, wargaId)
+      triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("warga"))
+    }
   }
 
   fun saveSurat(item: PengajuanSuratEntity, isNew: Boolean, onDone: () -> Unit) {
     runAction(if (isNew) "Pengajuan surat dikirim." else "Pengajuan surat diperbarui.") { actor ->
-      repository.savePengajuanSurat(actor, item, isNew)
+      val saved = repository.savePengajuanSurat(actor, item, isNew)
+      if (UserRole.fromKey(actor.role) == UserRole.WARGA) {
+        submitCitizenMutationRequest(
+          requestType = "surat",
+          recordId = saved.pengajuanId,
+          payload = mapOf(
+            "pengajuanId" to saved.pengajuanId,
+            "wargaId" to saved.wargaId,
+            "jenisSurat" to saved.jenisSurat,
+            "keperluan" to saved.keperluan,
+            "catatanPengurus" to saved.catatanPengurus,
+            "tanggalPengajuan" to saved.tanggalPengajuan,
+          ),
+        )
+      } else {
+        triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("service"))
+      }
       onDone()
     }
   }
 
   fun deleteSurat(id: String) {
-    runAction("Pengajuan surat dihapus.") { actor -> repository.deletePengajuanSurat(actor, id) }
+    runAction("Pengajuan surat dihapus.") { actor ->
+      repository.deletePengajuanSurat(actor, id)
+      triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("service"))
+    }
   }
 
   fun saveKas(item: KasTransaksiEntity, isNew: Boolean, onDone: () -> Unit) {
     runAction("Transaksi kas disimpan dengan status Menunggu persetujuan.") { actor ->
       repository.saveKas(actor, item, isNew)
+      triggerWorkspacePublish(onlyLiveSections = setOf("kas"), onlyStaffBundles = setOf("kas_all"))
       onDone()
     }
   }
@@ -843,62 +1230,139 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   fun approveOrRejectKas(id: String, approve: Boolean) {
     runAction(if (approve) "Transaksi disetujui dan masuk ke Realtime Kas RT." else "Transaksi ditolak.") { actor ->
       repository.approveOrRejectKas(actor, id, approve)
+      triggerWorkspacePublish(onlyLiveSections = setOf("kas"), onlyStaffBundles = setOf("kas_all"))
     }
   }
 
   fun saveSos(item: SosLaporanEntity, isNew: Boolean, onDone: () -> Unit) {
     runAction(if (isNew) "Laporan SOS dicatat." else "Laporan SOS diperbarui.") { actor ->
-      repository.saveSos(actor, item, isNew)
+      val saved = repository.saveSos(actor, item, isNew)
+      if (UserRole.fromKey(actor.role) == UserRole.WARGA) {
+        submitCitizenMutationRequest(
+          requestType = "sos",
+          recordId = saved.sosId,
+          payload = mapOf(
+            "sosId" to saved.sosId,
+            "wargaId" to saved.wargaId,
+            "nama" to saved.nama,
+            "noHp" to saved.noHp,
+            "lokasi" to saved.lokasi,
+            "keterangan" to saved.keterangan,
+            "tanggal" to saved.tanggal,
+          ),
+        )
+      } else {
+        triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("security"))
+      }
       onDone()
     }
   }
 
   fun deleteSos(id: String) {
-    runAction("Laporan SOS dihapus.") { actor -> repository.deleteSos(actor, id) }
+    runAction("Laporan SOS dihapus.") { actor ->
+      repository.deleteSos(actor, id)
+      triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("security"))
+    }
   }
 
   fun saveLingkungan(item: LingkunganEntity, isNew: Boolean, onDone: () -> Unit) {
     runAction(if (isNew) "Laporan lingkungan dikirim." else "Laporan lingkungan diperbarui.") { actor ->
-      repository.saveLingkungan(actor, item, isNew)
+      val saved = repository.saveLingkungan(actor, item, isNew)
+      if (UserRole.fromKey(actor.role) == UserRole.WARGA) {
+        submitCitizenMutationRequest(
+          requestType = "lingkungan",
+          recordId = saved.laporanId,
+          payload = mapOf(
+            "laporanId" to saved.laporanId,
+            "wargaId" to saved.wargaId,
+            "jenisLaporan" to saved.jenisLaporan,
+            "keterangan" to saved.keterangan,
+            "tanggal" to saved.tanggal,
+          ),
+        )
+      } else {
+        triggerWorkspacePublish(onlyLiveSections = setOf("lingkungan"), onlyStaffBundles = emptySet())
+      }
       onDone()
     }
   }
 
   fun deleteLingkungan(id: String) {
-    runAction("Laporan lingkungan dihapus.") { actor -> repository.deleteLingkungan(actor, id) }
+    runAction("Laporan lingkungan dihapus.") { actor ->
+      repository.deleteLingkungan(actor, id)
+      triggerWorkspacePublish(onlyLiveSections = setOf("lingkungan"), onlyStaffBundles = emptySet())
+    }
   }
 
   fun savePengaduan(item: PengaduanEntity, isNew: Boolean, onDone: () -> Unit) {
     runAction(if (isNew) "Pengaduan dikirim." else "Pengaduan diperbarui.") { actor ->
-      repository.savePengaduan(actor, item, isNew)
+      val saved = repository.savePengaduan(actor, item, isNew)
+      if (UserRole.fromKey(actor.role) == UserRole.WARGA) {
+        submitCitizenMutationRequest(
+          requestType = "pengaduan",
+          recordId = saved.aduanId,
+          payload = mapOf(
+            "aduanId" to saved.aduanId,
+            "wargaId" to saved.wargaId,
+            "judul" to saved.judul,
+            "isi" to saved.isi,
+            "tanggal" to saved.tanggal,
+          ),
+        )
+      } else {
+        triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("complaints"))
+      }
       onDone()
     }
   }
 
   fun deletePengaduan(id: String) {
-    runAction("Pengaduan dihapus.") { actor -> repository.deletePengaduan(actor, id) }
+    runAction("Pengaduan dihapus.") { actor ->
+      repository.deletePengaduan(actor, id)
+      triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("complaints"))
+    }
   }
 
   fun savePolling(item: PollingEntity, isNew: Boolean, onDone: () -> Unit) {
     runAction(if (isNew) "Polling baru dibuat." else "Polling diperbarui.") { actor ->
       repository.savePolling(actor, item, isNew)
+      triggerWorkspacePublish(onlyLiveSections = setOf("democracy"), onlyStaffBundles = emptySet())
       onDone()
     }
   }
 
   fun deletePolling(id: String) {
-    runAction("Polling dihapus.") { actor -> repository.deletePolling(actor, id) }
+    runAction("Polling dihapus.") { actor ->
+      repository.deletePolling(actor, id)
+      triggerWorkspacePublish(onlyLiveSections = setOf("democracy"), onlyStaffBundles = setOf("votes"))
+    }
   }
 
   fun castVote(pollingId: String, choice: String) {
     runAction("Suara Anda berhasil dicatat.") { actor ->
-      repository.castVote(actor, pollingId, choice)
+      val vote = repository.castVote(actor, pollingId, choice)
+      if (UserRole.fromKey(actor.role) == UserRole.WARGA) {
+        submitCitizenMutationRequest(
+          requestType = "vote",
+          recordId = vote.voteId,
+          payload = mapOf(
+            "voteId" to vote.voteId,
+            "pollingId" to vote.pollingId,
+            "wargaId" to vote.wargaId,
+            "pilihan" to vote.pilihan,
+            "tanggal" to vote.tanggal,
+          ),
+        )
+      } else {
+        triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("votes"))
+      }
     }
   }
 
   fun savePengumuman(judul: String, isi: String, status: String, onDone: () -> Unit) {
     runAction("Pengumuman berhasil disimpan.") { actor ->
       repository.savePengumuman(actor, judul, isi, status)
+      triggerWorkspacePublish(onlyLiveSections = setOf("community"), onlyStaffBundles = emptySet())
       onDone()
     }
   }
@@ -906,23 +1370,31 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   fun saveKegiatan(item: KegiatanEntity, isNew: Boolean, onDone: () -> Unit) {
     runAction(if (isNew) "Kegiatan baru ditambahkan." else "Kegiatan diperbarui.") { actor ->
       repository.saveKegiatan(actor, item, isNew)
+      triggerWorkspacePublish(onlyLiveSections = setOf("community"), onlyStaffBundles = emptySet())
       onDone()
     }
   }
 
   fun deleteKegiatan(id: String) {
-    runAction("Kegiatan dihapus.") { actor -> repository.deleteKegiatan(actor, id) }
+    runAction("Kegiatan dihapus.") { actor ->
+      repository.deleteKegiatan(actor, id)
+      triggerWorkspacePublish(onlyLiveSections = setOf("community"), onlyStaffBundles = emptySet())
+    }
   }
 
   fun saveUmkm(item: UmkmEntity, isNew: Boolean, onDone: () -> Unit) {
     runAction(if (isNew) "Usaha UMKM ditambahkan." else "Data UMKM diperbarui.") { actor ->
       repository.saveUmkm(actor, item, isNew)
+      triggerWorkspacePublish(onlyLiveSections = setOf("umkm"), onlyStaffBundles = emptySet())
       onDone()
     }
   }
 
   fun deleteUmkm(id: String) {
-    runAction("Data UMKM dihapus.") { actor -> repository.deleteUmkm(actor, id) }
+    runAction("Data UMKM dihapus.") { actor ->
+      repository.deleteUmkm(actor, id)
+      triggerWorkspacePublish(onlyLiveSections = setOf("umkm"), onlyStaffBundles = emptySet())
+    }
   }
 
   fun buildCsvReport(module: RtModule): String {

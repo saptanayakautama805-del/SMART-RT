@@ -171,43 +171,37 @@ fun AurumGoldButton(
   modifier: Modifier = Modifier,
   enabled: Boolean = true,
 ) {
+  val shape = RoundedCornerShape(12.dp)
+  val brush = if (enabled) {
+    Brush.linearGradient(
+      colors = listOf(ChampagneGoldBright, ChampagneGold, ChampagneGoldDeep),
+    )
+  } else {
+    Brush.linearGradient(listOf(ObsidianSurfaceHigh, ObsidianSurfaceHigh))
+  }
   Button(
     onClick = onClick,
     enabled = enabled,
-    shape = RoundedCornerShape(12.dp),
+    shape = shape,
     colors = ButtonDefaults.buttonColors(
       containerColor = Color.Transparent,
       contentColor = ObsidianBg,
-      disabledContainerColor = ObsidianSurfaceHigh,
+      disabledContainerColor = Color.Transparent,
       disabledContentColor = WarmMuted,
     ),
-    contentPadding = PaddingValues(0.dp),
-    modifier = modifier.height(48.dp),
+    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
+    modifier = modifier
+      .height(48.dp)
+      .clip(shape)
+      .background(brush = brush, shape = shape),
   ) {
-    Box(
-      modifier = Modifier
-        .fillMaxSize()
-        .background(
-          brush = if (enabled) {
-            Brush.linearGradient(
-              colors = listOf(ChampagneGoldBright, ChampagneGold, ChampagneGoldDeep),
-            )
-          } else {
-            Brush.linearGradient(listOf(ObsidianSurfaceHigh, ObsidianSurfaceHigh))
-          },
-          shape = RoundedCornerShape(12.dp),
-        )
-        .padding(horizontal = 18.dp),
-      contentAlignment = Alignment.Center,
-    ) {
-      Text(
-        text = text,
-        style = MaterialTheme.typography.labelLarge,
-        color = if (enabled) ObsidianBg else WarmMuted,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-    }
+    Text(
+      text = text,
+      style = MaterialTheme.typography.labelLarge,
+      color = if (enabled) ObsidianBg else WarmMuted,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
   }
 }
 

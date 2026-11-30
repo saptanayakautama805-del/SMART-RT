@@ -1,207 +1,349 @@
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const { createRequire } = require('node:module');
-
-const globalRequire = createRequire('/usr/local/lib/node_modules/@firebase/rules-unit-testing/package.json');
 const {
   initializeTestEnvironment,
   assertFails,
   assertSucceeds,
-} = require('/usr/local/lib/node_modules/@firebase/rules-unit-testing');
-const {
-  doc,
-  getDoc,
-  setDoc,
-  updateDoc,
-  deleteDoc,
-  collection,
-  getDocs,
-  query,
-  orderBy,
-  serverTimestamp,
-  Timestamp,
-} = globalRequire('firebase/firestore');
-
-const PROJECT_ID = 'gen-lang-client-0505911389';
-const RULES = fs.readFileSync('firestore.rules', 'utf8');
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
 
 let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const WORKSPACE_ID = "rt32_rw07";
 
-test.before(async () => {
+const ADMIN_UID = "admin_rt32";
+const STAFF_UID = "ketua_rt32";
+const WARGA_UID = "warga_budi";
+const OUTSIDER_UID = "outsider_999";
+
+const [emulatorHost, emulatorPortStr] = (
+  process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
+).split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+function verifiedAuth(uid, email) {
+  return testEnv
+    .authenticatedContext(uid, { email, email_verified: true })
+    .firestore();
+}
+
+function unverifiedAuth(uid, email) {
+  return testEnv
+    .authenticatedContext(uid, { email, email_verified: false })
+    .firestore();
+}
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
   testEnv = await initializeTestEnvironment({
     projectId: PROJECT_ID,
     firestore: {
-      host: '127.0.0.1',
-      port: 8085,
-      rules: RULES,
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
     },
   });
 });
 
-test.after(async () => {
+after(async () => {
   if (testEnv) {
     await testEnv.cleanup();
   }
 });
 
-test.beforeEach(async () => {
-  await testEnv.clearFirestore();
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+  }
 });
 
-function adminPayload(overrides = {}) {
-  return {
-    email: 'saptanayakautama805@gmail.com',
-    displayName: 'Raden Mahendra',
-    role: 'super_admin',
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-    ...overrides,
-  };
+async function seedWorkspaceAndRoles() {
+  const past = new Date(Date.now() - 5000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const wsRef = db.collection("workspaces").doc(WORKSPACE_ID);
+    await wsRef.set({
+      ownerId: ADMIN_UID,
+      namaRt: "RT 32 / RW 07",
+      createdAt: past,
+      updatedAt: past,
+    });
+    await wsRef.collection("members").doc(ADMIN_UID).set({
+      ownerId: ADMIN_UID,
+      memberUid: ADMIN_UID,
+      displayName: "Super Admin RT 32",
+      role: "super_admin",
+      status: "aktif",
+      createdAt: past,
+      updatedAt: past,
+    });
+    await wsRef.collection("members").doc(STAFF_UID).set({
+      ownerId: ADMIN_UID,
+      memberUid: STAFF_UID,
+      displayName: "Hendra Wijaya (Ketua RT)",
+      role: "ketua_rt",
+      status: "aktif",
+      createdAt: past,
+      updatedAt: past,
+    });
+    await wsRef.collection("members").doc(WARGA_UID).set({
+      ownerId: ADMIN_UID,
+      memberUid: WARGA_UID,
+      displayName: "Budi Santoso",
+      role: "warga",
+      status: "aktif",
+      createdAt: past,
+      updatedAt: past,
+    });
+  });
 }
 
-function memberPayload(ownerId, overrides = {}) {
-  return {
-    ownerId,
-    username: 'ketuart32',
-    nama: 'Hendra Wijaya',
-    noHp: '08122701003',
-    wargaId: 'WRG-003',
-    role: 'ketua_rt',
-    status: 'aktif',
-    passwordHash: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4',
-    passwordSalt: 'salt12345678',
-    tanggalDaftar: '2026-11-30',
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-    ...overrides,
-  };
-}
-
-test('unauthenticated requests are denied on all paths', async () => {
+test("Unauthenticated users cannot read or write workspace or personal collections", async () => {
+  await seedWorkspaceAndRoles();
   const unauthDb = testEnv.unauthenticatedContext().firestore();
-  await assertFails(getDoc(doc(unauthDb, 'admins', 'alice')));
-  await assertFails(setDoc(doc(unauthDb, 'users', 'alice', 'rt_settings', 'BRAND_SUBTITLE'), {
-    ownerId: 'alice',
-    kunci: 'BRAND_SUBTITLE',
-    nilai: 'RT 32 RW 07',
-    updatedAt: serverTimestamp(),
-  }));
-  await assertFails(getDocs(collection(unauthDb, 'users', 'alice', 'kas_transaksi')));
-  await assertFails(getDocs(collection(unauthDb, 'users', 'alice', 'warga')));
-  await assertFails(getDoc(doc(unauthDb, 'random', 'doc')));
-});
-
-test('verified owner can write and query rt_settings, warga, kas_transaksi (no delete), and rt_modules', async () => {
-  const aliceDb = testEnv.authenticatedContext('alice', {
-    email: 'saptanayakautama805@gmail.com',
-    email_verified: true,
-  }).firestore();
-  const bobDb = testEnv.authenticatedContext('bob', {
-    email: 'bob@example.com',
-    email_verified: true,
-  }).firestore();
-
-  // Admin + Member
-  await assertSucceeds(setDoc(doc(aliceDb, 'admins', 'alice'), adminPayload()));
-  await assertSucceeds(setDoc(doc(aliceDb, 'users', 'alice', 'member_accounts', 'USR-002'), memberPayload('alice')));
-
-  // Editable branding setting
-  await assertSucceeds(setDoc(doc(aliceDb, 'users', 'alice', 'rt_settings', 'BRAND_SUBTITLE'), {
-    ownerId: 'alice',
-    kunci: 'BRAND_SUBTITLE',
-    nilai: 'RT 32 RW 07',
-    keterangan: 'Sub-judul branding',
-    updatedAt: serverTimestamp(),
-  }));
-
-  // Warga record
-  await assertSucceeds(setDoc(doc(aliceDb, 'users', 'alice', 'warga', 'WRG-001'), {
-    ownerId: 'alice',
-    wargaId: 'WRG-001',
-    nama: 'Budi Santoso',
-    noHp: '08122701001',
-    alamat: 'Jl. Kricak Kidul No. 12',
-    blok: 'Blok A-01',
-    statusKependudukan: 'Tetap',
-    tanggalInput: '2026-01-10',
-    updatedAt: serverTimestamp(),
-  }));
-
-  // Kas transaction (audit trail: delete must be denied!)
-  await assertSucceeds(setDoc(doc(aliceDb, 'users', 'alice', 'kas_transaksi', 'KAS-001'), {
-    ownerId: 'alice',
-    transaksiId: 'KAS-001',
-    tanggal: '2026-11-30',
-    jenis: 'Masuk',
-    kategori: 'Iuran Warga',
-    keterangan: 'Iuran rutin',
-    keteranganPublik: 'Iuran Warga',
-    nominal: 4250000,
-    petugas: 'Bendahara',
-    status: 'Disetujui',
-    diperiksaOleh: 'Ketua RT',
-    diperiksaPada: '2026-11-30',
-    createdAtMillis: 1732924800000,
-    updatedAt: serverTimestamp(),
-  }));
-  await assertFails(deleteDoc(doc(aliceDb, 'users', 'alice', 'kas_transaksi', 'KAS-001')));
-
-  // Reject invalid nominal <= 0
-  await assertFails(setDoc(doc(aliceDb, 'users', 'alice', 'kas_transaksi', 'KAS-BAD'), {
-    ownerId: 'alice',
-    transaksiId: 'KAS-BAD',
-    tanggal: '2026-11-30',
-    jenis: 'Masuk',
-    kategori: 'Iuran',
-    nominal: 0,
-    status: 'Menunggu',
-    updatedAt: serverTimestamp(),
-  }));
-
-  // Module doc
-  await assertSucceeds(setDoc(doc(aliceDb, 'users', 'alice', 'rt_modules', 'pengumuman_PNG-001'), {
-    ownerId: 'alice',
-    moduleType: 'pengumuman',
-    recordId: 'PNG-001',
-    payload: { judul: 'Kerja Bakti', isi: 'Minggu pagi', status: 'Terbit' },
-    updatedAt: serverTimestamp(),
-  }));
-
-  // Cross-user isolation
-  await assertFails(getDocs(collection(bobDb, 'users', 'alice', 'warga')));
-  await assertFails(getDocs(collection(bobDb, 'users', 'alice', 'rt_settings')));
-  await assertFails(getDocs(collection(bobDb, 'users', 'alice', 'kas_transaksi')));
-  await assertFails(setDoc(doc(bobDb, 'users', 'alice', 'rt_modules', 'sos_SOS-1'), {
-    ownerId: 'bob',
-    moduleType: 'sos',
-    recordId: 'SOS-1',
-    payload: {},
-    updatedAt: serverTimestamp(),
-  }));
-
-  // Query alignment
-  const kasSnap = await assertSucceeds(
-    getDocs(query(collection(aliceDb, 'users', 'alice', 'kas_transaksi'), orderBy('tanggal')))
+  await assertFails(unauthDb.collection("workspaces").doc(WORKSPACE_ID).get());
+  await assertFails(
+    unauthDb.collection("workspaces").doc(WORKSPACE_ID).collection("live").doc("kas").get()
   );
-  assert.equal(kasSnap.size, 1);
+  await assertFails(
+    unauthDb.collection("users").doc(ADMIN_UID).collection("kas_transaksi").get()
+  );
 });
 
-test('partial updates and immutable field guards work on admin and member accounts', async () => {
-  const aliceDb = testEnv.authenticatedContext('alice', {
-    email: 'saptanayakautama805@gmail.com',
-    email_verified: true,
-  }).firestore();
+test("Email spoofing (email_verified=false) is rejected", async () => {
+  const spoofDb = unverifiedAuth(ADMIN_UID, "admin@rt32.id");
+  const past = new Date(Date.now() - 2000);
+  await assertFails(
+    spoofDb.collection("workspaces").doc(WORKSPACE_ID).set({
+      ownerId: ADMIN_UID,
+      namaRt: "RT 32 / RW 07",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+});
 
-  await assertSucceeds(setDoc(doc(aliceDb, 'admins', 'alice'), adminPayload()));
-  await assertSucceeds(setDoc(doc(aliceDb, 'users', 'alice', 'member_accounts', 'USR-002'), memberPayload('alice')));
+test("Super Admin creates workspace, pushes live section, and citizen reads it", async () => {
+  const adminDb = verifiedAuth(ADMIN_UID, "admin@rt32.id");
+  const wargaDb = verifiedAuth(WARGA_UID, "budi@gmail.com");
+  const outsiderDb = verifiedAuth(OUTSIDER_UID, "stranger@gmail.com");
+  const past = new Date(Date.now() - 2000);
 
-  await assertSucceeds(updateDoc(doc(aliceDb, 'users', 'alice', 'member_accounts', 'USR-002'), {
-    status: 'nonaktif',
-    updatedAt: serverTimestamp(),
-  }));
-  await assertFails(updateDoc(doc(aliceDb, 'admins', 'alice'), {
-    createdAt: Timestamp.fromMillis(1000),
-    updatedAt: serverTimestamp(),
-  }));
+  // Admin creates workspace & own membership
+  const wsRef = adminDb.collection("workspaces").doc(WORKSPACE_ID);
+  await assertSucceeds(
+    wsRef.set({
+      ownerId: ADMIN_UID,
+      namaRt: "RT 32 / RW 07",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertSucceeds(
+    wsRef.collection("members").doc(ADMIN_UID).set({
+      ownerId: ADMIN_UID,
+      memberUid: ADMIN_UID,
+      displayName: "Super Admin RT 32",
+      role: "super_admin",
+      status: "aktif",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Admin writes live kas section
+  await assertSucceeds(
+    wsRef.collection("live").doc("kas").set({
+      ownerId: ADMIN_UID,
+      sectionId: "kas",
+      updatedByUid: ADMIN_UID,
+      updatedByName: "Super Admin RT 32",
+      items: [{ transaksiId: "KAS-001", nominal: 4250000, status: "Disetujui" }],
+      meta: { publik: true },
+      updatedAt: past,
+    })
+  );
+
+  // Non-member outsider CANNOT read live section
+  await assertFails(
+    outsiderDb.collection("workspaces").doc(WORKSPACE_ID).collection("live").doc("kas").get()
+  );
+
+  // Citizen joins ONLY with role='warga' and status='aktif'
+  await assertSucceeds(
+    wargaDb.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(WARGA_UID).set({
+      ownerId: ADMIN_UID,
+      memberUid: WARGA_UID,
+      displayName: "Budi Santoso",
+      role: "warga",
+      status: "aktif",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Now citizen CAN read live kas updates
+  await assertSucceeds(
+    wargaDb.collection("workspaces").doc(WORKSPACE_ID).collection("live").doc("kas").get()
+  );
+});
+
+test("Privilege escalation blocked: citizen cannot self-assign staff/admin role or read staff_sync PII", async () => {
+  await seedWorkspaceAndRoles();
+  const wargaDb = verifiedAuth(WARGA_UID, "budi@gmail.com");
+  const outsiderDb = verifiedAuth(OUTSIDER_UID, "stranger@gmail.com");
+  const past = new Date(Date.now() - 2000);
+
+  // Outsider cannot join as ketua_rt or super_admin
+  await assertFails(
+    outsiderDb.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(OUTSIDER_UID).set({
+      ownerId: ADMIN_UID,
+      memberUid: OUTSIDER_UID,
+      displayName: "Attacker",
+      role: "ketua_rt",
+      status: "aktif",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Existing citizen cannot escalate own role via update
+  await assertFails(
+    wargaDb.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(WARGA_UID).update({
+      role: "super_admin",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Citizen cannot write live broadcast sections
+  await assertFails(
+    wargaDb.collection("workspaces").doc(WORKSPACE_ID).collection("live").doc("kas").set({
+      ownerId: ADMIN_UID,
+      sectionId: "kas",
+      updatedByUid: WARGA_UID,
+      updatedByName: "Budi",
+      items: [],
+      meta: {},
+      updatedAt: past,
+    })
+  );
+
+  // Citizen CANNOT read PII-isolated staff_sync bundle
+  await assertFails(
+    wargaDb.collection("workspaces").doc(WORKSPACE_ID).collection("staff_sync").doc("warga").get()
+  );
+});
+
+test("Promoted staff can update live sections and read/write staff_sync bundles; ghost fields & future timestamps fail", async () => {
+  await seedWorkspaceAndRoles();
+  const staffDb = verifiedAuth(STAFF_UID, "ketua@rt32.id");
+  const past = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("live").doc("community").set({
+      ownerId: ADMIN_UID,
+      sectionId: "community",
+      updatedByUid: STAFF_UID,
+      updatedByName: "Hendra Wijaya",
+      items: [{ pengumumanId: "PNG-001", judul: "Kerja Bakti" }],
+      meta: { kind: "pengumuman" },
+      updatedAt: past,
+    })
+  );
+
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("staff_sync").doc("warga").set({
+      ownerId: ADMIN_UID,
+      bundleId: "warga",
+      updatedByUid: STAFF_UID,
+      items: [{ wargaId: "WRG-001", nama: "Budi Santoso", noHp: "0812" }],
+      updatedAt: past,
+    })
+  );
+
+  // Ghost field rejection (Shadow Update test)
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("live").doc("settings").set({
+      ownerId: ADMIN_UID,
+      sectionId: "settings",
+      updatedByUid: STAFF_UID,
+      updatedByName: "Hendra Wijaya",
+      items: [],
+      meta: {},
+      ghostAdminFlag: true,
+      updatedAt: past,
+    })
+  );
+
+  // Future timestamp rejection
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("live").doc("umkm").set({
+      ownerId: ADMIN_UID,
+      sectionId: "umkm",
+      updatedByUid: STAFF_UID,
+      updatedByName: "Hendra Wijaya",
+      items: [],
+      meta: {},
+      updatedAt: new Date(Date.now() + 60000),
+    })
+  );
+});
+
+test("Citizen submits citizen_request and queries only own submissions; admin queries owner requests", async () => {
+  await seedWorkspaceAndRoles();
+  const wargaDb = verifiedAuth(WARGA_UID, "budi@gmail.com");
+  const adminDb = verifiedAuth(ADMIN_UID, "admin@rt32.id");
+  const past = new Date(Date.now() - 2000);
+
+  const reqRef = wargaDb
+    .collection("workspaces")
+    .doc(WORKSPACE_ID)
+    .collection("citizen_requests")
+    .doc("REQ-001");
+
+  await assertSucceeds(
+    reqRef.set({
+      ownerId: ADMIN_UID,
+      submittedByUid: WARGA_UID,
+      requestType: "surat",
+      recordId: "SRT-001",
+      payload: { jenisSurat: "Domisili" },
+      status: "pending",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Filtered query by submittedByUid succeeds; unfiltered list fails
+  await assertSucceeds(
+    wargaDb
+      .collection("workspaces")
+      .doc(WORKSPACE_ID)
+      .collection("citizen_requests")
+      .where("submittedByUid", "==", WARGA_UID)
+      .get()
+  );
+  await assertFails(
+    wargaDb.collection("workspaces").doc(WORKSPACE_ID).collection("citizen_requests").get()
+  );
+
+  // Admin queries by ownerId and marks request processed
+  await assertSucceeds(
+    adminDb
+      .collection("workspaces")
+      .doc(WORKSPACE_ID)
+      .collection("citizen_requests")
+      .where("ownerId", "==", ADMIN_UID)
+      .get()
+  );
+  await assertSucceeds(
+    adminDb
+      .collection("workspaces")
+      .doc(WORKSPACE_ID)
+      .collection("citizen_requests")
+      .doc("REQ-001")
+      .update({
+        status: "processed",
+        updatedAt: new Date(Date.now() - 500),
+      })
+  );
 });

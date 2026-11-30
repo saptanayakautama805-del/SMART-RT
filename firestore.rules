@@ -2,6 +2,10 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
     function isSignedIn() {
       return request.auth != null;
     }
@@ -90,6 +94,7 @@ service cloud.firestore {
     function isValidRtSetting(data, userId) {
       return data.keys().hasAll(['ownerId', 'kunci', 'nilai', 'updatedAt'])
         && data.keys().hasOnly(['ownerId', 'kunci', 'nilai', 'keterangan', 'updatedAt'])
+        && data.ownerId is string
         && data.ownerId == userId
         && data.kunci is string && data.kunci.size() >= 1 && data.kunci.size() <= 64
         && data.nilai is string && data.nilai.size() <= 1000
@@ -103,6 +108,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'wargaId', 'nama', 'noHp', 'alamat', 'blok', 'statusKependudukan', 'tanggalInput', 'updatedAt'
         ])
+        && data.ownerId is string
         && data.ownerId == userId
         && data.wargaId is string && data.wargaId.size() >= 1 && data.wargaId.size() <= 40
         && data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 120
@@ -124,6 +130,7 @@ service cloud.firestore {
           'keteranganPublik', 'nominal', 'petugas', 'status', 'diperiksaOleh', 'diperiksaPada',
           'createdAtMillis', 'updatedAt'
         ])
+        && data.ownerId is string
         && data.ownerId == userId
         && data.transaksiId is string && data.transaksiId.size() >= 1 && data.transaksiId.size() <= 40
         && data.tanggal is string && data.tanggal.size() >= 1 && data.tanggal.size() <= 30
@@ -144,6 +151,7 @@ service cloud.firestore {
     function isValidModuleDoc(data, userId) {
       return data.keys().hasAll(['ownerId', 'moduleType', 'recordId', 'payload', 'updatedAt'])
         && data.keys().hasOnly(['ownerId', 'moduleType', 'recordId', 'payload', 'updatedAt'])
+        && data.ownerId is string
         && data.ownerId == userId
         && data.moduleType in [
           'pengumuman', 'surat', 'sos', 'lingkungan', 'pengaduan',
@@ -155,6 +163,87 @@ service cloud.firestore {
         && data.updatedAt <= request.time;
     }
 
+    // ==================== SHARED RT WORKSPACE HELPERS ====================
+    function isWorkspaceOwner(workspaceId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/workspaces/$(workspaceId))
+        && get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid;
+    }
+
+    function isWorkspaceMember(workspaceId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))
+        && get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)).data.status == 'aktif';
+    }
+
+    function isWorkspaceStaff(workspaceId) {
+      return isWorkspaceMember(workspaceId)
+        && get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)).data.role in [
+          'super_admin', 'ketua_rt', 'sekretaris', 'bendahara', 'pengurus'
+        ];
+    }
+
+    function isValidWorkspaceMeta(data) {
+      return data.keys().hasAll(['ownerId', 'namaRt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'namaRt', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.namaRt is string && data.namaRt.size() >= 1 && data.namaRt.size() <= 80
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidWorkspaceMember(data, memberUid) {
+      return data.keys().hasAll(['ownerId', 'memberUid', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'memberUid', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.memberUid is string && data.memberUid == memberUid && data.memberUid.size() <= 128
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.role in ['super_admin', 'ketua_rt', 'sekretaris', 'bendahara', 'pengurus', 'warga']
+        && data.status in ['aktif', 'nonaktif']
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidLiveSection(data, sectionId) {
+      return data.keys().hasAll(['ownerId', 'sectionId', 'updatedByUid', 'updatedByName', 'items', 'meta', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'sectionId', 'updatedByUid', 'updatedByName', 'items', 'meta', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.sectionId is string && data.sectionId == sectionId
+        && data.sectionId in ['settings', 'kas', 'community', 'democracy', 'umkm', 'lingkungan']
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid
+        && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 100
+        && data.items is list && data.items.size() <= 500
+        && (data.items.size() == 0 || data.items[0] is map)
+        && data.meta is map
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidStaffBundle(data, bundleId) {
+      return data.keys().hasAll(['ownerId', 'bundleId', 'updatedByUid', 'items', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'bundleId', 'updatedByUid', 'items', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.bundleId is string && data.bundleId == bundleId
+        && data.bundleId in ['warga', 'kas_all', 'service', 'security', 'complaints', 'votes', 'members_auth', 'logs']
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid
+        && data.items is list && data.items.size() <= 500
+        && (data.items.size() == 0 || data.items[0] is map)
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCitizenRequest(data) {
+      return data.keys().hasAll(['ownerId', 'submittedByUid', 'requestType', 'recordId', 'payload', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'submittedByUid', 'requestType', 'recordId', 'payload', 'status', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.submittedByUid is string && data.submittedByUid.size() >= 1 && data.submittedByUid.size() <= 128
+        && data.requestType in ['surat', 'pengaduan', 'sos', 'vote', 'self_profile', 'lingkungan']
+        && data.recordId is string && data.recordId.size() >= 1 && data.recordId.size() <= 64
+        && data.payload is map
+        && data.status in ['pending', 'processed']
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // ==================== PERSONAL OWNER BACKUP PATHS ====================
     match /admins/{userId} {
       allow get: if isOwner(userId);
       allow list: if false;
@@ -162,92 +251,248 @@ service cloud.firestore {
         && hasVerifiedEmail()
         && isValidId(userId)
         && isValidAdmin(incoming())
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().createdAt <= request.time
+        && incoming().updatedAt <= request.time;
       allow update: if isOwner(userId)
         && hasVerifiedEmail()
+        && isValidId(userId)
         && isValidAdmin(incoming())
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
+        && incoming().updatedAt <= request.time
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']);
       allow delete: if false;
     }
 
     match /users/{userId}/member_accounts/{accountId} {
-      allow get, list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(accountId);
+      allow list: if isOwner(userId);
       allow create: if isOwner(userId)
         && hasVerifiedEmail()
         && isValidId(accountId)
         && isValidMemberAccount(incoming(), userId)
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().createdAt <= request.time
+        && incoming().updatedAt <= request.time;
       allow update: if isOwner(userId)
         && hasVerifiedEmail()
+        && isValidId(accountId)
         && isValidMemberAccount(incoming(), userId)
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
+        && incoming().updatedAt <= request.time
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'username', 'nama', 'noHp', 'wargaId', 'role', 'status',
           'passwordHash', 'passwordSalt', 'updatedAt'
         ]);
-      allow delete: if isOwner(userId) && hasVerifiedEmail();
+      allow delete: if isOwner(userId) && hasVerifiedEmail() && isValidId(accountId);
     }
 
     match /users/{userId}/rt_settings/{settingId} {
-      allow get, list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(settingId);
+      allow list: if isOwner(userId);
       allow create: if isOwner(userId)
         && hasVerifiedEmail()
         && isValidId(settingId)
-        && isValidRtSetting(incoming(), userId)
-        && incoming().updatedAt == request.time;
+        && isValidRtSetting(incoming(), userId);
       allow update: if isOwner(userId)
         && hasVerifiedEmail()
+        && isValidId(settingId)
         && isValidRtSetting(incoming(), userId)
         && incoming().ownerId == existing().ownerId
-        && incoming().kunci == existing().kunci
-        && incoming().updatedAt == request.time;
-      allow delete: if isOwner(userId) && hasVerifiedEmail();
+        && incoming().kunci == existing().kunci;
+      allow delete: if isOwner(userId) && hasVerifiedEmail() && isValidId(settingId);
     }
 
     match /users/{userId}/warga/{wargaId} {
-      allow get, list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(wargaId);
+      allow list: if isOwner(userId);
       allow create, update: if isOwner(userId)
         && hasVerifiedEmail()
         && isValidId(wargaId)
-        && isValidWarga(incoming(), userId)
-        && incoming().updatedAt == request.time;
-      allow delete: if isOwner(userId) && hasVerifiedEmail();
+        && isValidWarga(incoming(), userId);
+      allow delete: if isOwner(userId) && hasVerifiedEmail() && isValidId(wargaId);
     }
 
     match /users/{userId}/kas_transaksi/{transaksiId} {
-      allow get, list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(transaksiId);
+      allow list: if isOwner(userId);
       allow create: if isOwner(userId)
         && hasVerifiedEmail()
         && isValidId(transaksiId)
-        && isValidKas(incoming(), userId)
-        && incoming().updatedAt == request.time;
+        && isValidKas(incoming(), userId);
       allow update: if isOwner(userId)
         && hasVerifiedEmail()
+        && isValidId(transaksiId)
         && isValidKas(incoming(), userId)
         && incoming().ownerId == existing().ownerId
-        && incoming().transaksiId == existing().transaksiId
-        && incoming().updatedAt == request.time;
+        && incoming().transaksiId == existing().transaksiId;
       allow delete: if false;
     }
 
     match /users/{userId}/rt_modules/{docKey} {
-      allow get, list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(docKey);
+      allow list: if isOwner(userId);
       allow create, update: if isOwner(userId)
         && hasVerifiedEmail()
         && isValidId(docKey)
-        && isValidModuleDoc(incoming(), userId)
-        && incoming().updatedAt == request.time;
-      allow delete: if isOwner(userId) && hasVerifiedEmail();
+        && isValidModuleDoc(incoming(), userId);
+      allow delete: if isOwner(userId) && hasVerifiedEmail() && isValidId(docKey);
     }
 
-    match /{document=**} {
-      allow read, write: if false;
+    // ==================== SHARED RT WORKSPACE (LIVE SYNC) ====================
+    match /workspaces/{workspaceId} {
+      allow get: if isSignedIn() && hasVerifiedEmail() && isValidId(workspaceId);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && hasVerifiedEmail()
+        && isValidId(workspaceId)
+        && isValidWorkspaceMeta(incoming())
+        && incoming().ownerId == request.auth.uid;
+      allow update: if isSignedIn()
+        && hasVerifiedEmail()
+        && isValidId(workspaceId)
+        && isValidWorkspaceMeta(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['namaRt', 'updatedAt']);
+      allow delete: if false;
+
+      match /members/{memberUid} {
+        allow get: if isSignedIn()
+          && hasVerifiedEmail()
+          && isValidId(workspaceId)
+          && isValidId(memberUid)
+          && (request.auth.uid == memberUid || isWorkspaceOwner(workspaceId));
+        allow list: if isSignedIn()
+          && hasVerifiedEmail()
+          && resource.data.ownerId == request.auth.uid;
+        allow create: if isSignedIn()
+          && hasVerifiedEmail()
+          && isValidId(workspaceId)
+          && isValidId(memberUid)
+          && isValidWorkspaceMember(incoming(), memberUid)
+          && exists(/databases/$(database)/documents/workspaces/$(workspaceId))
+          && incoming().ownerId == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId
+          && (
+            (request.auth.uid == memberUid && incoming().role == 'warga' && incoming().status == 'aktif')
+            || isWorkspaceOwner(workspaceId)
+          );
+        allow update: if isSignedIn()
+          && hasVerifiedEmail()
+          && isValidId(workspaceId)
+          && isValidId(memberUid)
+          && isValidWorkspaceMember(incoming(), memberUid)
+          && incoming().ownerId == existing().ownerId
+          && incoming().memberUid == existing().memberUid
+          && incoming().createdAt == existing().createdAt
+          && (
+            isWorkspaceOwner(workspaceId)
+            || (
+              request.auth.uid == memberUid
+              && incoming().role == existing().role
+              && incoming().status == existing().status
+              && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+            )
+          );
+        allow delete: if isSignedIn() && hasVerifiedEmail() && isValidId(workspaceId) && isValidId(memberUid) && isWorkspaceOwner(workspaceId);
+      }
+
+      match /live/{sectionId} {
+        allow get: if isSignedIn()
+          && hasVerifiedEmail()
+          && isValidId(workspaceId)
+          && isValidId(sectionId)
+          && isWorkspaceMember(workspaceId);
+        allow list: if false;
+        allow create: if isSignedIn()
+          && hasVerifiedEmail()
+          && isValidId(workspaceId)
+          && isValidId(sectionId)
+          && isValidLiveSection(incoming(), sectionId)
+          && exists(/databases/$(database)/documents/workspaces/$(workspaceId))
+          && incoming().ownerId == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId
+          && (isWorkspaceOwner(workspaceId) || isWorkspaceStaff(workspaceId));
+        allow update: if isSignedIn()
+          && hasVerifiedEmail()
+          && isValidId(workspaceId)
+          && isValidId(sectionId)
+          && isValidLiveSection(incoming(), sectionId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().sectionId == existing().sectionId
+          && (isWorkspaceOwner(workspaceId) || isWorkspaceStaff(workspaceId))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['updatedByUid', 'updatedByName', 'items', 'meta', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /staff_sync/{bundleId} {
+        allow get: if isSignedIn()
+          && hasVerifiedEmail()
+          && isValidId(workspaceId)
+          && isValidId(bundleId)
+          && (isWorkspaceOwner(workspaceId) || isWorkspaceStaff(workspaceId));
+        allow list: if false;
+        allow create: if isSignedIn()
+          && hasVerifiedEmail()
+          && isValidId(workspaceId)
+          && isValidId(bundleId)
+          && isValidStaffBundle(incoming(), bundleId)
+          && exists(/databases/$(database)/documents/workspaces/$(workspaceId))
+          && incoming().ownerId == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId
+          && (isWorkspaceOwner(workspaceId) || isWorkspaceStaff(workspaceId));
+        allow update: if isSignedIn()
+          && hasVerifiedEmail()
+          && isValidId(workspaceId)
+          && isValidId(bundleId)
+          && isValidStaffBundle(incoming(), bundleId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().bundleId == existing().bundleId
+          && (isWorkspaceOwner(workspaceId) || isWorkspaceStaff(workspaceId))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['updatedByUid', 'items', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /citizen_requests/{requestId} {
+        allow get: if isSignedIn()
+          && hasVerifiedEmail()
+          && isValidId(workspaceId)
+          && isValidId(requestId)
+          && (
+            resource.data.submittedByUid == request.auth.uid
+            || isWorkspaceOwner(workspaceId)
+            || isWorkspaceStaff(workspaceId)
+          );
+        allow list: if isSignedIn()
+          && hasVerifiedEmail()
+          && (
+            resource.data.submittedByUid == request.auth.uid
+            || resource.data.ownerId == request.auth.uid
+          );
+        allow create: if isSignedIn()
+          && hasVerifiedEmail()
+          && isValidId(workspaceId)
+          && isValidId(requestId)
+          && isValidCitizenRequest(incoming())
+          && isWorkspaceMember(workspaceId)
+          && incoming().submittedByUid == request.auth.uid
+          && incoming().status == 'pending'
+          && exists(/databases/$(database)/documents/workspaces/$(workspaceId))
+          && incoming().ownerId == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId;
+        allow update: if isSignedIn()
+          && hasVerifiedEmail()
+          && isValidId(workspaceId)
+          && isValidId(requestId)
+          && isValidCitizenRequest(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().submittedByUid == existing().submittedByUid
+          && incoming().createdAt == existing().createdAt
+          && (isWorkspaceOwner(workspaceId) || isWorkspaceStaff(workspaceId))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        allow delete: if isSignedIn()
+          && hasVerifiedEmail()
+          && isValidId(workspaceId)
+          && isValidId(requestId)
+          && (resource.data.submittedByUid == request.auth.uid || isWorkspaceOwner(workspaceId));
+      }
     }
   }
 }

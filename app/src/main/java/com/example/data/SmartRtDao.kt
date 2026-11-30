@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -213,4 +214,113 @@ interface SmartRtDao {
 
   @Query("SELECT * FROM log_aktivitas ORDER BY createdAtMillis DESC LIMIT 100")
   suspend fun getLogsSnapshot(): List<LogAktivitasEntity>
+
+  @Query("DELETE FROM warga")
+  suspend fun clearWarga()
+
+  @Query("DELETE FROM pengumuman")
+  suspend fun clearPengumuman()
+
+  @Query("DELETE FROM pengajuan_surat")
+  suspend fun clearSurat()
+
+  @Query("DELETE FROM kas")
+  suspend fun clearKas()
+
+  @Query("DELETE FROM kas WHERE LOWER(status) IN ('disetujui', 'approved')")
+  suspend fun clearApprovedKas()
+
+  @Query("DELETE FROM sos")
+  suspend fun clearSos()
+
+  @Query("DELETE FROM pengaduan")
+  suspend fun clearPengaduan()
+
+  @Query("DELETE FROM demokrasi")
+  suspend fun clearPolling()
+
+  @Query("DELETE FROM suara_polling")
+  suspend fun clearVotes()
+
+  @Query("DELETE FROM kegiatan")
+  suspend fun clearKegiatan()
+
+  @Query("DELETE FROM umkm")
+  suspend fun clearUmkm()
+
+  @Query("DELETE FROM lingkungan")
+  suspend fun clearLingkungan()
+
+  @Transaction
+  suspend fun replaceSettings(items: List<AppSettingEntity>) {
+    items.forEach { upsertSetting(it) }
+  }
+
+  @Transaction
+  suspend fun replaceApprovedKas(items: List<KasTransaksiEntity>) {
+    clearApprovedKas()
+    items.forEach { upsertKas(it) }
+  }
+
+  @Transaction
+  suspend fun replaceAllKas(items: List<KasTransaksiEntity>) {
+    clearKas()
+    items.forEach { upsertKas(it) }
+  }
+
+  @Transaction
+  suspend fun replaceWarga(items: List<WargaEntity>) {
+    clearWarga()
+    items.forEach { upsertWarga(it) }
+  }
+
+  @Transaction
+  suspend fun replaceCommunity(pengumuman: List<PengumumanEntity>, kegiatan: List<KegiatanEntity>) {
+    clearPengumuman()
+    pengumuman.forEach { upsertPengumuman(it) }
+    clearKegiatan()
+    kegiatan.forEach { upsertKegiatan(it) }
+  }
+
+  @Transaction
+  suspend fun replacePolling(items: List<PollingEntity>) {
+    clearPolling()
+    items.forEach { upsertPolling(it) }
+  }
+
+  @Transaction
+  suspend fun replaceVotes(items: List<SuaraPollingEntity>) {
+    clearVotes()
+    items.forEach { insertVote(it) }
+  }
+
+  @Transaction
+  suspend fun replaceSurat(items: List<PengajuanSuratEntity>) {
+    clearSurat()
+    items.forEach { upsertPengajuanSurat(it) }
+  }
+
+  @Transaction
+  suspend fun replaceSos(items: List<SosLaporanEntity>) {
+    clearSos()
+    items.forEach { upsertSos(it) }
+  }
+
+  @Transaction
+  suspend fun replacePengaduan(items: List<PengaduanEntity>) {
+    clearPengaduan()
+    items.forEach { upsertPengaduan(it) }
+  }
+
+  @Transaction
+  suspend fun replaceUmkm(items: List<UmkmEntity>) {
+    clearUmkm()
+    items.forEach { upsertUmkm(it) }
+  }
+
+  @Transaction
+  suspend fun replaceLingkungan(items: List<LingkunganEntity>) {
+    clearLingkungan()
+    items.forEach { upsertLingkungan(it) }
+  }
 }

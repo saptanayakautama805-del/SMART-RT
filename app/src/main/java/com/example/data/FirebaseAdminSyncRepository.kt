@@ -9,6 +9,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.ServerTimestamp
 import kotlinx.coroutines.CancellationException
@@ -63,10 +64,59 @@ data class RtWorkspaceSnapshot(
   val logs: List<LogAktivitasEntity> = emptyList(),
 )
 
+@Keep
+@IgnoreExtraProperties
+data class WorkspaceMemberRemote(
+  @DocumentId val id: String = "",
+  val ownerId: String = "",
+  val memberUid: String = "",
+  val displayName: String = "",
+  val role: String = "warga",
+  val status: String = "aktif",
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+data class LiveWorkspaceSection(
+  val sectionId: String = "",
+  val ownerId: String = "",
+  val updatedByName: String = "",
+  val items: List<Map<String, Any?>> = emptyList(),
+  val meta: Map<String, Any?> = emptyMap(),
+)
+
+data class StaffSyncBundle(
+  val bundleId: String = "",
+  val ownerId: String = "",
+  val items: List<Map<String, Any?>> = emptyList(),
+)
+
+data class CitizenRequestRemote(
+  val requestId: String = "",
+  val ownerId: String = "",
+  val submittedByUid: String = "",
+  val requestType: String = "",
+  val recordId: String = "",
+  val payload: Map<String, Any?> = emptyMap(),
+  val status: String = "pending",
+)
+
+sealed interface WorkspaceJoinStatus {
+  data object NotInitializedYet : WorkspaceJoinStatus
+  data class Connected(
+    val workspaceId: String,
+    val ownerId: String,
+    val memberRole: String,
+    val status: String,
+  ) : WorkspaceJoinStatus
+}
+
 class FirebaseAdminSyncRepository(
   private val db: FirebaseFirestore,
 ) {
   companion object {
+    const val DEFAULT_WORKSPACE_ID = "rt32_rw07"
+
     fun create(context: Context): FirebaseAdminSyncRepository {
       val databaseId = context.getString(R.string.firestore_database_id)
       return FirebaseAdminSyncRepository(FirebaseFirestore.getInstance(databaseId))
@@ -521,6 +571,426 @@ class FirebaseAdminSyncRepository(
     } catch (e: Exception) {
       try {
         handleFirestoreError(e, OperationType.LIST, path)
+      } catch (wrapped: Exception) {
+        Result.failure(wrapped)
+      }
+    }
+  }
+
+  // ==================== SHARED RT WORKSPACE (REAL-TIME CROSS-DEVICE SYNC) ====================
+  suspend fun ensureWorkspaceJoinedOrOwned(
+    uid: String,
+    displayName: String,
+    namaRt: String,
+    createIfMissingAsAdmin: Boolean,
+    workspaceId: String = DEFAULT_WORKSPACE_ID,
+  ): Result<WorkspaceJoinStatus> {
+    val wsPath = "workspaces/$workspaceId"
+    return try {
+      val wsRef = db.collection("workspaces").document(workspaceId)
+      val wsSnap = wsRef.get().await()
+      val cleanDisplay = displayName.trim().ifBlank { "Warga RT 32" }.take(100)
+      val cleanNamaRt = namaRt.trim().ifBlank { "RT 32 / RW 07" }.take(80)
+
+      val ownerId = if (!wsSnap.exists()) {
+        if (!createIfMissingAsAdmin) {
+          return Result.success(WorkspaceJoinStatus.NotInitializedYet)
+        }
+        val wsData = mapOf<String, Any>(
+          "ownerId" to uid,
+          "namaRt" to cleanNamaRt,
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        wsRef.set(wsData).await()
+        uid
+      } else {
+        wsSnap.getString("ownerId")?.takeIf { it.isNotBlank() }
+          ?: return Result.success(WorkspaceJoinStatus.NotInitializedYet)
+      }
+
+      val memberRef = wsRef.collection("members").document(uid)
+      val memberSnap = memberRef.get().await()
+      val assignedRole: String
+      val assignedStatus: String
+      if (!memberSnap.exists()) {
+        assignedRole = if (ownerId == uid) UserRole.SUPER_ADMIN.key else UserRole.WARGA.key
+        assignedStatus = "aktif"
+        val memberData = mapOf<String, Any>(
+          "ownerId" to ownerId,
+          "memberUid" to uid,
+          "displayName" to cleanDisplay,
+          "role" to assignedRole,
+          "status" to assignedStatus,
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        memberRef.set(memberData).await()
+      } else {
+        assignedRole = memberSnap.getString("role") ?: UserRole.WARGA.key
+        assignedStatus = memberSnap.getString("status") ?: "aktif"
+        if (cleanDisplay != memberSnap.getString("displayName")) {
+          memberRef.update(
+            mapOf(
+              "displayName" to cleanDisplay,
+              "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+          ).await()
+        }
+      }
+
+      Result.success(
+        WorkspaceJoinStatus.Connected(
+          workspaceId = workspaceId,
+          ownerId = ownerId,
+          memberRole = assignedRole,
+          status = assignedStatus,
+        ),
+      )
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      try {
+        handleFirestoreError(e, OperationType.WRITE, wsPath)
+      } catch (wrapped: Exception) {
+        Result.failure(wrapped)
+      }
+    }
+  }
+
+  fun observeWorkspaceMembers(
+    ownerId: String,
+    workspaceId: String = DEFAULT_WORKSPACE_ID,
+  ): Flow<List<WorkspaceMemberRemote>> = callbackFlow {
+    val path = "workspaces/$workspaceId/members"
+    val reg = db.collection("workspaces")
+      .document(workspaceId)
+      .collection("members")
+      .whereEqualTo("ownerId", ownerId)
+      .addSnapshotListener { snap, err ->
+        if (err != null) {
+          try {
+            handleFirestoreError(err, OperationType.LIST, path)
+          } catch (wrapped: Exception) {
+            close(wrapped)
+          }
+          return@addSnapshotListener
+        }
+        val list = snap?.documents?.mapNotNull { doc ->
+          doc.toObject(WorkspaceMemberRemote::class.java)?.copy(
+            createdAt = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE),
+            updatedAt = doc.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE),
+          )
+        }.orEmpty()
+        trySend(list)
+      }
+    awaitClose { reg.remove() }
+  }
+
+  suspend fun updateWorkspaceMemberRole(
+    memberUid: String,
+    newRole: String,
+    newStatus: String,
+    workspaceId: String = DEFAULT_WORKSPACE_ID,
+  ): Result<Unit> {
+    val path = "workspaces/$workspaceId/members/$memberUid"
+    return try {
+      db.collection("workspaces")
+        .document(workspaceId)
+        .collection("members")
+        .document(memberUid)
+        .update(
+          mapOf(
+            "role" to newRole,
+            "status" to newStatus,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          ),
+        )
+        .await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      try {
+        handleFirestoreError(e, OperationType.UPDATE, path)
+      } catch (wrapped: Exception) {
+        Result.failure(wrapped)
+      }
+    }
+  }
+
+  suspend fun publishLiveSection(
+    ownerId: String,
+    updatedByUid: String,
+    updatedByName: String,
+    sectionId: String,
+    items: List<Map<String, Any?>>,
+    meta: Map<String, Any?> = emptyMap(),
+    workspaceId: String = DEFAULT_WORKSPACE_ID,
+  ): Result<Unit> {
+    val path = "workspaces/$workspaceId/live/$sectionId"
+    return try {
+      val docRef = db.collection("workspaces")
+        .document(workspaceId)
+        .collection("live")
+        .document(sectionId)
+      val sanitizedItems = items.take(500).map { row -> row.filterValues { it != null } }
+      val sanitizedMeta = meta.filterValues { it != null }
+      val cleanActor = updatedByName.trim().ifBlank { "Pengurus RT" }.take(100)
+      val existing = docRef.get().await()
+      if (!existing.exists()) {
+        docRef.set(
+          mapOf(
+            "ownerId" to ownerId,
+            "sectionId" to sectionId,
+            "updatedByUid" to updatedByUid,
+            "updatedByName" to cleanActor,
+            "items" to sanitizedItems,
+            "meta" to sanitizedMeta,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          ),
+        ).await()
+      } else {
+        docRef.update(
+          mapOf(
+            "updatedByUid" to updatedByUid,
+            "updatedByName" to cleanActor,
+            "items" to sanitizedItems,
+            "meta" to sanitizedMeta,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          ),
+        ).await()
+      }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      try {
+        handleFirestoreError(e, OperationType.WRITE, path)
+      } catch (wrapped: Exception) {
+        Result.failure(wrapped)
+      }
+    }
+  }
+
+  fun observeLiveSection(
+    sectionId: String,
+    workspaceId: String = DEFAULT_WORKSPACE_ID,
+  ): Flow<LiveWorkspaceSection?> = callbackFlow {
+    val path = "workspaces/$workspaceId/live/$sectionId"
+    val reg = db.collection("workspaces")
+      .document(workspaceId)
+      .collection("live")
+      .document(sectionId)
+      .addSnapshotListener(MetadataChanges.EXCLUDE) { snap, err ->
+        if (err != null) {
+          try {
+            handleFirestoreError(err, OperationType.GET, path)
+          } catch (wrapped: Exception) {
+            close(wrapped)
+          }
+          return@addSnapshotListener
+        }
+        if (snap == null || !snap.exists()) {
+          trySend(null)
+          return@addSnapshotListener
+        }
+        @Suppress("UNCHECKED_CAST")
+        val rawItems = (snap.get("items") as? List<Map<String, Any?>>).orEmpty()
+        @Suppress("UNCHECKED_CAST")
+        val rawMeta = (snap.get("meta") as? Map<String, Any?>).orEmpty()
+        trySend(
+          LiveWorkspaceSection(
+            sectionId = snap.getString("sectionId") ?: sectionId,
+            ownerId = snap.getString("ownerId") ?: "",
+            updatedByName = snap.getString("updatedByName") ?: "",
+            items = rawItems,
+            meta = rawMeta,
+          ),
+        )
+      }
+    awaitClose { reg.remove() }
+  }
+
+  suspend fun publishStaffBundle(
+    ownerId: String,
+    updatedByUid: String,
+    bundleId: String,
+    items: List<Map<String, Any?>>,
+    workspaceId: String = DEFAULT_WORKSPACE_ID,
+  ): Result<Unit> {
+    val path = "workspaces/$workspaceId/staff_sync/$bundleId"
+    return try {
+      val docRef = db.collection("workspaces")
+        .document(workspaceId)
+        .collection("staff_sync")
+        .document(bundleId)
+      val sanitizedItems = items.take(500).map { row -> row.filterValues { it != null } }
+      val existing = docRef.get().await()
+      if (!existing.exists()) {
+        docRef.set(
+          mapOf(
+            "ownerId" to ownerId,
+            "bundleId" to bundleId,
+            "updatedByUid" to updatedByUid,
+            "items" to sanitizedItems,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          ),
+        ).await()
+      } else {
+        docRef.update(
+          mapOf(
+            "updatedByUid" to updatedByUid,
+            "items" to sanitizedItems,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          ),
+        ).await()
+      }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      try {
+        handleFirestoreError(e, OperationType.WRITE, path)
+      } catch (wrapped: Exception) {
+        Result.failure(wrapped)
+      }
+    }
+  }
+
+  fun observeStaffBundle(
+    bundleId: String,
+    workspaceId: String = DEFAULT_WORKSPACE_ID,
+  ): Flow<StaffSyncBundle?> = callbackFlow {
+    val path = "workspaces/$workspaceId/staff_sync/$bundleId"
+    val reg = db.collection("workspaces")
+      .document(workspaceId)
+      .collection("staff_sync")
+      .document(bundleId)
+      .addSnapshotListener(MetadataChanges.EXCLUDE) { snap, err ->
+        if (err != null) {
+          try {
+            handleFirestoreError(err, OperationType.GET, path)
+          } catch (wrapped: Exception) {
+            close(wrapped)
+          }
+          return@addSnapshotListener
+        }
+        if (snap == null || !snap.exists()) {
+          trySend(null)
+          return@addSnapshotListener
+        }
+        @Suppress("UNCHECKED_CAST")
+        val rawItems = (snap.get("items") as? List<Map<String, Any?>>).orEmpty()
+        trySend(
+          StaffSyncBundle(
+            bundleId = snap.getString("bundleId") ?: bundleId,
+            ownerId = snap.getString("ownerId") ?: "",
+            items = rawItems,
+          ),
+        )
+      }
+    awaitClose { reg.remove() }
+  }
+
+  suspend fun submitCitizenRequest(
+    ownerId: String,
+    uid: String,
+    requestId: String,
+    requestType: String,
+    recordId: String,
+    payload: Map<String, Any?>,
+    workspaceId: String = DEFAULT_WORKSPACE_ID,
+  ): Result<Unit> {
+    val path = "workspaces/$workspaceId/citizen_requests/$requestId"
+    return try {
+      val docRef = db.collection("workspaces")
+        .document(workspaceId)
+        .collection("citizen_requests")
+        .document(requestId)
+      docRef.set(
+        mapOf(
+          "ownerId" to ownerId,
+          "submittedByUid" to uid,
+          "requestType" to requestType,
+          "recordId" to recordId.take(64),
+          "payload" to payload.filterValues { it != null },
+          "status" to "pending",
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ),
+      ).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      try {
+        handleFirestoreError(e, OperationType.CREATE, path)
+      } catch (wrapped: Exception) {
+        Result.failure(wrapped)
+      }
+    }
+  }
+
+  fun observeOwnerCitizenRequests(
+    ownerId: String,
+    workspaceId: String = DEFAULT_WORKSPACE_ID,
+  ): Flow<List<CitizenRequestRemote>> = callbackFlow {
+    val path = "workspaces/$workspaceId/citizen_requests"
+    val reg = db.collection("workspaces")
+      .document(workspaceId)
+      .collection("citizen_requests")
+      .whereEqualTo("ownerId", ownerId)
+      .addSnapshotListener { snap, err ->
+        if (err != null) {
+          try {
+            handleFirestoreError(err, OperationType.LIST, path)
+          } catch (wrapped: Exception) {
+            close(wrapped)
+          }
+          return@addSnapshotListener
+        }
+        val list = snap?.documents?.mapNotNull { doc ->
+          @Suppress("UNCHECKED_CAST")
+          val payload = (doc.get("payload") as? Map<String, Any?>).orEmpty()
+          CitizenRequestRemote(
+            requestId = doc.id,
+            ownerId = doc.getString("ownerId") ?: "",
+            submittedByUid = doc.getString("submittedByUid") ?: "",
+            requestType = doc.getString("requestType") ?: "",
+            recordId = doc.getString("recordId") ?: "",
+            payload = payload,
+            status = doc.getString("status") ?: "pending",
+          )
+        }.orEmpty()
+        trySend(list)
+      }
+    awaitClose { reg.remove() }
+  }
+
+  suspend fun markCitizenRequestProcessed(
+    requestId: String,
+    workspaceId: String = DEFAULT_WORKSPACE_ID,
+  ): Result<Unit> {
+    val path = "workspaces/$workspaceId/citizen_requests/$requestId"
+    return try {
+      db.collection("workspaces")
+        .document(workspaceId)
+        .collection("citizen_requests")
+        .document(requestId)
+        .update(
+          mapOf(
+            "status" to "processed",
+            "updatedAt" to FieldValue.serverTimestamp(),
+          ),
+        )
+        .await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      try {
+        handleFirestoreError(e, OperationType.UPDATE, path)
       } catch (wrapped: Exception) {
         Result.failure(wrapped)
       }
