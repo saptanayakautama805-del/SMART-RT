@@ -15,6 +15,9 @@ import com.example.data.FirebaseAdminSyncRepository
 import com.example.data.FirebaseAuthHelper
 import com.example.data.FirestoreUserRoleResult
 import com.example.data.KasExportManager
+import com.example.data.KasRtFirestoreRepository
+import com.example.data.KasRtMapper
+import com.example.data.KasSnapshotUiState
 import com.example.data.KasTransaksiEntity
 import com.example.data.KegiatanEntity
 import com.example.data.LingkunganEntity
@@ -77,6 +80,13 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
       null
     }
   }
+  private val kasRtFirestoreRepository: KasRtFirestoreRepository? by lazy {
+    if (FirebaseApp.getApps(getApplication()).isNotEmpty()) {
+      KasRtFirestoreRepository(getApplication())
+    } else {
+      null
+    }
+  }
 
   private var firestoreSyncJob: Job? = null
   private val liveSyncJobs = mutableListOf<Job>()
@@ -131,6 +141,9 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
 
   private val _isLiveSyncActive = MutableStateFlow(false)
   val isLiveSyncActive: StateFlow<Boolean> = _isLiveSyncActive.asStateFlow()
+
+  private val _kasSnapshotState = MutableStateFlow<KasSnapshotUiState>(KasSnapshotUiState.Idle)
+  val kasSnapshotState: StateFlow<KasSnapshotUiState> = _kasSnapshotState.asStateFlow()
 
   private val _destination = MutableStateFlow<AppDestination>(AppDestination.Dashboard)
   val destination: StateFlow<AppDestination> = _destination.asStateFlow()
@@ -714,7 +727,33 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    val liveSectionIds = listOf("settings", "kas", "community", "democracy", "umkm", "lingkungan")
+    val kasRepo = kasRtFirestoreRepository
+    if (kasRepo != null) {
+      _kasSnapshotState.value = KasSnapshotUiState.Loading
+      liveSyncJobs += viewModelScope.launch {
+        kasRepo.observeLiveKasSnapshot(publicKasEnabled = publicKasEnabled.value)
+          .catch { err ->
+            if (err is CancellationException) throw err
+            val msg = err.message ?: "Sinkronisasi Kas RT terhenti"
+            _kasSnapshotState.value = KasSnapshotUiState.Error(msg)
+            _workspaceStatus.value = msg
+          }
+          .collect { snapshot ->
+            if (snapshot != null) {
+              val syncedSummary = KasRtMapper.buildPublicKasSummary(
+                allKas = snapshot.transactions,
+                isPublic = publicKasEnabled.value,
+              )
+              _kasSnapshotState.value = KasSnapshotUiState.Ready(
+                snapshot.copy(summary = syncedSummary),
+              )
+              repository.applyLiveKasTransactions(snapshot.transactions)
+            }
+          }
+      }
+    }
+
+    val liveSectionIds = listOf("settings", "community", "democracy", "umkm", "lingkungan")
     liveSectionIds.forEach { sectionId ->
       liveSyncJobs += viewModelScope.launch {
         syncRepo.observeLiveSection(sectionId)
@@ -747,7 +786,22 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
       "super_admin", "ketua_rt", "sekretaris", "bendahara", "pengurus",
     )
     if (isStaffOrOwner) {
-      val staffBundles = listOf("warga", "kas_all", "service", "security", "complaints", "votes", "members_auth")
+      if (kasRepo != null) {
+        liveSyncJobs += viewModelScope.launch {
+          kasRepo.observeStaffKasTransactions()
+            .catch { err ->
+              if (err is CancellationException) throw err
+              _workspaceStatus.value = err.message ?: "Sinkronisasi staf kas_all terhenti"
+            }
+            .collect { staffKas ->
+              if (staffKas != null) {
+                repository.applyStaffKasTransactions(staffKas)
+              }
+            }
+        }
+      }
+
+      val staffBundles = listOf("warga", "service", "security", "complaints", "votes", "members_auth")
       staffBundles.forEach { bundleId ->
         liveSyncJobs += viewModelScope.launch {
           syncRepo.observeStaffBundle(bundleId)
@@ -844,9 +898,30 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
     }
     val actorName = _currentUser.value?.nama ?: "Pengurus RT 32"
     var firstError: Throwable? = null
+    val kasRepo = kasRtFirestoreRepository
+    val shouldPublishLiveKas = onlyLiveSections == null || KasRtFirestoreRepository.LIVE_KAS_SECTION_ID in onlyLiveSections
+    val shouldPublishStaffKas = onlyStaffBundles == null || KasRtFirestoreRepository.STAFF_KAS_BUNDLE_ID in onlyStaffBundles
+    val allKasSnapshot = if (kasRepo != null && (shouldPublishLiveKas || shouldPublishStaffKas)) {
+      repository.getKasSnapshot()
+    } else {
+      emptyList()
+    }
+
+    if (kasRepo != null && shouldPublishLiveKas) {
+      kasRepo.publishLiveKasSnapshot(
+        ownerId = ownerId,
+        updatedByUid = uid,
+        updatedByName = actorName,
+        allTransactions = allKasSnapshot,
+      ).onFailure { err ->
+        if (firstError == null) firstError = err
+      }
+    }
+
     val livePayloads = repository.buildLiveWorkspacePayloads()
     livePayloads.forEach { (sectionId, pair) ->
-      if (onlyLiveSections == null || sectionId in onlyLiveSections) {
+      val skipGenericKas = kasRepo != null && sectionId == KasRtFirestoreRepository.LIVE_KAS_SECTION_ID
+      if (!skipGenericKas && (onlyLiveSections == null || sectionId in onlyLiveSections)) {
         syncRepo.publishLiveSection(
           ownerId = ownerId,
           updatedByUid = uid,
@@ -859,9 +934,21 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
         }
       }
     }
+
+    if (kasRepo != null && shouldPublishStaffKas) {
+      kasRepo.publishStaffKasTransactions(
+        ownerId = ownerId,
+        updatedByUid = uid,
+        allTransactions = allKasSnapshot,
+      ).onFailure { err ->
+        if (firstError == null) firstError = err
+      }
+    }
+
     val staffBundles = repository.buildStaffWorkspaceBundles()
     staffBundles.forEach { (bundleId, items) ->
-      if (onlyStaffBundles == null || bundleId in onlyStaffBundles) {
+      val skipGenericKasAll = kasRepo != null && bundleId == KasRtFirestoreRepository.STAFF_KAS_BUNDLE_ID
+      if (!skipGenericKasAll && (onlyStaffBundles == null || bundleId in onlyStaffBundles)) {
         syncRepo.publishStaffBundle(
           ownerId = ownerId,
           updatedByUid = uid,
@@ -1020,6 +1107,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
       _firestoreUserRole.value = null
       _workspaceMembers.value = emptyList()
       _isLiveSyncActive.value = false
+      _kasSnapshotState.value = KasSnapshotUiState.Idle
       _workspaceStatus.value = "Live Sync RT diputus."
       _cloudSyncStatus.value = "Koneksi Cloud Firestore diputus (mode lokal tetap aktif)."
       _feedback.value = FeedbackBanner("Koneksi Cloud Firestore diputus.", isError = false)

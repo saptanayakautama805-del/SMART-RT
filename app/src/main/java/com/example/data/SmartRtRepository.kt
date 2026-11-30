@@ -407,72 +407,9 @@ class SmartRtRepository(
     observePublicKasEnabled(),
     dao.observeKas(),
   ) { isPublic, allKas ->
-    if (!isPublic) {
-      return@combine PublicKasSummary(
-        publik = false,
-        updatedAtFormatted = SecurityUtils.nowTime(),
-      )
-    }
-    val approved = allKas.filter {
-      it.status.equals("Disetujui", ignoreCase = true) ||
-        it.status.equals("Approved", ignoreCase = true)
-    }
-    val pendingCount = allKas.count {
-      it.status.equals("Menunggu", ignoreCase = true) ||
-        it.status.equals("Pending", ignoreCase = true) ||
-        it.status.isBlank()
-    }
-    var masuk = 0L
-    var keluar = 0L
-    approved.forEach { tx ->
-      when {
-        tx.jenis.contains("masuk", ignoreCase = true) -> masuk += tx.nominal
-        tx.jenis.contains("keluar", ignoreCase = true) -> keluar += tx.nominal
-      }
-    }
-
-    val monthlyMap = linkedMapOf<String, Pair<Long, Long>>()
-    approved.sortedBy { it.tanggal }.forEach { tx ->
-      val ym = if (tx.tanggal.length >= 7) tx.tanggal.substring(0, 7) else "Lainnya"
-      val prev = monthlyMap[ym] ?: (0L to 0L)
-      val updated = if (tx.jenis.contains("masuk", ignoreCase = true)) {
-        (prev.first + tx.nominal) to prev.second
-      } else {
-        prev.first to (prev.second + tx.nominal)
-      }
-      monthlyMap[ym] = updated
-    }
-    val monthlyPoints = monthlyMap.entries.toList().takeLast(6).map { (ym, pair) ->
-      MonthlyCashPoint(
-        periodLabel = SecurityUtils.monthShortLabel(ym),
-        monthKey = ym,
-        masuk = pair.first,
-        keluar = pair.second,
-      )
-    }
-
-    val catTotals = approved
-      .groupBy { it.kategori to it.jenis.contains("masuk", ignoreCase = true) }
-      .map { (key, list) ->
-        CategoryCashBreakdown(
-          kategori = key.first.ifBlank { "Umum" },
-          total = list.sumOf { it.nominal },
-          isMasuk = key.second,
-        )
-      }
-      .sortedByDescending { it.total }
-      .take(5)
-
-    PublicKasSummary(
-      publik = true,
-      saldo = masuk - keluar,
-      totalMasuk = masuk,
-      totalKeluar = keluar,
-      approvedCount = approved.size,
-      pendingCount = pendingCount,
-      transaksi = approved.sortedByDescending { it.tanggal }.take(8),
-      monthlyFlow = monthlyPoints,
-      topCategories = catTotals,
+    KasRtMapper.buildPublicKasSummary(
+      allKas = allKas,
+      isPublic = isPublic,
       updatedAtFormatted = SecurityUtils.nowTime(),
     )
   }
@@ -806,6 +743,15 @@ class SmartRtRepository(
 
   suspend fun applyStaffWorkspaceBundle(bundle: StaffSyncBundle) =
     WorkspaceSyncMapper.applyStaffBundle(dao, bundle)
+
+  suspend fun applyLiveKasTransactions(items: List<KasTransaksiEntity>) =
+    dao.replaceApprovedKas(items)
+
+  suspend fun applyStaffKasTransactions(items: List<KasTransaksiEntity>) =
+    dao.replaceAllKas(items)
+
+  suspend fun getKasSnapshot(): List<KasTransaksiEntity> =
+    dao.getKasSnapshot()
 
   suspend fun applyIncomingCitizenRequest(req: CitizenRequestRemote): Boolean =
     WorkspaceSyncMapper.applyCitizenRequest(dao, req)

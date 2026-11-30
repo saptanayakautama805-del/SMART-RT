@@ -114,6 +114,7 @@ fun SmartRtApp(viewModel: SmartRtViewModel) {
   val branding by viewModel.brandingConfig.collectAsStateWithLifecycle()
   val alerts by viewModel.alerts.collectAsStateWithLifecycle()
   val publicKas by viewModel.publicKas.collectAsStateWithLifecycle()
+  val kasSnapshotState by viewModel.kasSnapshotState.collectAsStateWithLifecycle()
   val publicKasEnabled by viewModel.publicKasEnabled.collectAsStateWithLifecycle()
   val publicPengumuman by viewModel.publicPengumuman.collectAsStateWithLifecycle()
   val publicKegiatan by viewModel.publicKegiatan.collectAsStateWithLifecycle()
@@ -243,6 +244,7 @@ fun SmartRtApp(viewModel: SmartRtViewModel) {
             stats = dashboardStats,
             publicKas = publicKas,
             recentLogs = logsList,
+            kasSnapshotState = kasSnapshotState,
             onOpenModule = { viewModel.navigateTo(AppDestination.Module(it)) },
             onOpenUsersSettings = { viewModel.navigateTo(AppDestination.UsersAndSettings) },
             onExportKasCsv = viewModel::buildSuperAdminKasCsvReport,
@@ -336,6 +338,7 @@ fun SmartRtApp(viewModel: SmartRtViewModel) {
               stats = dashboardStats,
               publicKas = publicKas,
               recentLogs = logsList,
+              kasSnapshotState = kasSnapshotState,
               onOpenModule = { viewModel.navigateTo(AppDestination.Module(it)) },
               onOpenUsersSettings = { viewModel.navigateTo(AppDestination.UsersAndSettings) },
               onExportKasCsv = viewModel::buildSuperAdminKasCsvReport,

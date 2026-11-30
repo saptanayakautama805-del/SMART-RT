@@ -80,6 +80,7 @@ import com.example.data.AppUpdateInfo
 import com.example.data.BrandingConfig
 import com.example.data.DashboardStats
 import com.example.data.FirestoreUserRoleResult
+import com.example.data.KasSnapshotUiState
 import com.example.data.LogAktivitasEntity
 import com.example.data.NavigationOptions
 import com.example.data.PublicKasSummary
@@ -761,6 +762,7 @@ fun DashboardHomeContent(
   stats: DashboardStats,
   publicKas: PublicKasSummary,
   recentLogs: List<LogAktivitasEntity>,
+  kasSnapshotState: KasSnapshotUiState = KasSnapshotUiState.Idle,
   onOpenModule: (RtModule) -> Unit,
   onOpenUsersSettings: () -> Unit,
   onExportKasCsv: () -> Pair<String, ByteArray>,
@@ -842,15 +844,20 @@ fun DashboardHomeContent(
 
     // Visual Cash Summary on Dashboard if permitted
     if (RolePermissions.hasPermission(role, "kas.read")) {
+      val kasSubtitle = when {
+        publicKas.pendingCount > 0 && RolePermissions.canApproveFinance(role) ->
+          "Ada ${publicKas.pendingCount} transaksi menunggu persetujuan Anda di modul E-Finance."
+        kasSnapshotState is KasSnapshotUiState.Ready && kasSnapshotState.snapshot.updatedByName.isNotBlank() ->
+          "${branding.kasPublicSubtitle} · Snapshot Firestore oleh ${kasSnapshotState.snapshot.updatedByName}."
+        kasSnapshotState is KasSnapshotUiState.Error ->
+          "${branding.kasPublicSubtitle} · Mode lokal (${kasSnapshotState.message})."
+        else -> branding.kasPublicSubtitle
+      }
       RealtimeKasDashboardCard(
         summary = publicKas,
         kickerLabel = branding.kasKickerLabel,
         title = branding.kasPublicTitle,
-        subtitle = if (publicKas.pendingCount > 0 && RolePermissions.canApproveFinance(role)) {
-          "Ada ${publicKas.pendingCount} transaksi menunggu persetujuan Anda di modul E-Finance."
-        } else {
-          branding.kasPublicSubtitle
-        },
+        subtitle = kasSubtitle,
         maxRecentItems = 3,
       )
     }

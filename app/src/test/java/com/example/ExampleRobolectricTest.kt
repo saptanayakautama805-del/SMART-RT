@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.AppUpdateChecker
 import com.example.data.BrandingConfig
 import com.example.data.KasExportManager
+import com.example.data.KasTransaksiEntity
 import com.example.data.RegionInfo
 import com.example.data.RolePermissions
 import com.example.data.RtModule
@@ -151,6 +152,41 @@ class ExampleRobolectricTest {
     assertEquals(before.totalMasuk + 750_000L, after.totalMasuk)
     assertEquals(before.saldo + 750_000L, after.saldo)
     assertEquals(1, after.pendingCount)
+  }
+
+  @Test
+  fun `applying firestore live kas snapshot updates public kas summary automatically`() = runBlocking {
+    val snapshotRows = listOf(
+      KasTransaksiEntity(
+        transaksiId = "KAS-LIVE-1",
+        tanggal = "2026-11-30",
+        jenis = "Masuk",
+        kategori = "Iuran Warga",
+        keterangan = "Iuran live",
+        keteranganPublik = "Iuran Live Warga",
+        nominal = 3_000_000L,
+        petugas = "Bendahara",
+        status = "Disetujui",
+      ),
+      KasTransaksiEntity(
+        transaksiId = "KAS-LIVE-2",
+        tanggal = "2026-11-30",
+        jenis = "Keluar",
+        kategori = "Keamanan",
+        keterangan = "Honor ronda",
+        keteranganPublik = "Honor Ronda",
+        nominal = 500_000L,
+        petugas = "Bendahara",
+        status = "Disetujui",
+      ),
+    )
+
+    repo.applyLiveKasTransactions(snapshotRows)
+    val summary = repo.observePublicKas().first()
+    assertEquals(3_000_000L, summary.totalMasuk)
+    assertEquals(500_000L, summary.totalKeluar)
+    assertEquals(2_500_000L, summary.saldo)
+    assertEquals(2, summary.approvedCount)
   }
 
   @Test

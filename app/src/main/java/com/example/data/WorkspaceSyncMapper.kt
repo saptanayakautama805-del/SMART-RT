@@ -18,26 +18,8 @@ object WorkspaceSyncMapper {
     }
 
     val approvedKas = dao.getKasSnapshot()
-      .filter {
-        it.status.equals("Disetujui", ignoreCase = true) ||
-          it.status.equals("Approved", ignoreCase = true)
-      }
-      .map { tx ->
-        mapOf<String, Any?>(
-          "transaksiId" to tx.transaksiId,
-          "tanggal" to tx.tanggal,
-          "jenis" to tx.jenis,
-          "kategori" to tx.kategori,
-          "keterangan" to tx.keteranganPublik.ifBlank { tx.keterangan },
-          "keteranganPublik" to tx.keteranganPublik,
-          "nominal" to tx.nominal,
-          "petugas" to tx.petugas,
-          "status" to tx.status,
-          "diperiksaOleh" to tx.diperiksaOleh,
-          "diperiksaPada" to tx.diperiksaPada,
-          "createdAtMillis" to tx.createdAtMillis,
-        )
-      }
+      .filter { KasRtMapper.isApprovedStatus(it.status) }
+      .map { KasRtMapper.toLiveKasRow(it) }
 
     val pengumuman = dao.getPengumumanSnapshot().map { p ->
       mapOf<String, Any?>(
@@ -119,22 +101,7 @@ object WorkspaceSyncMapper {
         "tanggalInput" to w.tanggalInput,
       )
     }
-    val kasAll = dao.getKasSnapshot().map { tx ->
-      mapOf<String, Any?>(
-        "transaksiId" to tx.transaksiId,
-        "tanggal" to tx.tanggal,
-        "jenis" to tx.jenis,
-        "kategori" to tx.kategori,
-        "keterangan" to tx.keterangan,
-        "keteranganPublik" to tx.keteranganPublik,
-        "nominal" to tx.nominal,
-        "petugas" to tx.petugas,
-        "status" to tx.status,
-        "diperiksaOleh" to tx.diperiksaOleh,
-        "diperiksaPada" to tx.diperiksaPada,
-        "createdAtMillis" to tx.createdAtMillis,
-      )
-    }
+    val kasAll = dao.getKasSnapshot().map { KasRtMapper.toStaffKasRow(it) }
     val surat = dao.getSuratSnapshot().map { s ->
       mapOf<String, Any?>(
         "pengajuanId" to s.pengajuanId,
@@ -221,23 +188,7 @@ object WorkspaceSyncMapper {
 
       "kas" -> {
         val entities = section.items.mapNotNull { row ->
-          val id = str(row, "transaksiId")
-          val tgl = str(row, "tanggal")
-          if (id.isBlank() || tgl.isBlank()) null
-          else KasTransaksiEntity(
-            transaksiId = id,
-            tanggal = tgl,
-            jenis = str(row, "jenis", "Masuk"),
-            kategori = str(row, "kategori", "Umum"),
-            keterangan = str(row, "keterangan"),
-            keteranganPublik = str(row, "keteranganPublik"),
-            nominal = numLong(row, "nominal", 0L),
-            petugas = str(row, "petugas"),
-            status = str(row, "status", "Disetujui"),
-            diperiksaOleh = str(row, "diperiksaOleh"),
-            diperiksaPada = str(row, "diperiksaPada"),
-            createdAtMillis = numLong(row, "createdAtMillis", System.currentTimeMillis()),
-          )
+          KasRtMapper.parseKasRow(row, defaultStatus = "Disetujui")
         }
         dao.replaceApprovedKas(entities)
       }
@@ -351,23 +302,7 @@ object WorkspaceSyncMapper {
       }
       "kas_all" -> {
         val list = bundle.items.mapNotNull { row ->
-          val id = str(row, "transaksiId")
-          val tgl = str(row, "tanggal")
-          if (id.isBlank() || tgl.isBlank()) null
-          else KasTransaksiEntity(
-            transaksiId = id,
-            tanggal = tgl,
-            jenis = str(row, "jenis", "Masuk"),
-            kategori = str(row, "kategori", "Umum"),
-            keterangan = str(row, "keterangan"),
-            keteranganPublik = str(row, "keteranganPublik"),
-            nominal = numLong(row, "nominal", 0L),
-            petugas = str(row, "petugas"),
-            status = str(row, "status", "Menunggu"),
-            diperiksaOleh = str(row, "diperiksaOleh"),
-            diperiksaPada = str(row, "diperiksaPada"),
-            createdAtMillis = numLong(row, "createdAtMillis", System.currentTimeMillis()),
-          )
+          KasRtMapper.parseKasRow(row, defaultStatus = "Menunggu")
         }
         dao.replaceAllKas(list)
       }
