@@ -76,6 +76,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.AppUpdateInfo
 import com.example.data.BrandingConfig
 import com.example.data.DashboardStats
 import com.example.data.LogAktivitasEntity
@@ -88,6 +89,7 @@ import com.example.data.UserEntity
 import com.example.data.UserRole
 import com.example.ui.AppDestination
 import com.example.ui.FeedbackBanner
+import com.example.ui.components.AppUpdateBannerCard
 import com.example.ui.components.AurumBrandEmblem
 import com.example.ui.components.AurumCard
 import com.example.ui.components.RealtimeKasDashboardCard
@@ -139,6 +141,9 @@ fun AuthenticatedAppShell(
   alerts: List<RtAlertItem>,
   destination: AppDestination,
   feedback: FeedbackBanner?,
+  availableUpdate: AppUpdateInfo?,
+  onDownloadUpdate: (AppUpdateInfo) -> Unit,
+  onDismissUpdate: () -> Unit,
   onDismissFeedback: () -> Unit,
   onNavigate: (AppDestination) -> Unit,
   onLogout: () -> Unit,
@@ -184,6 +189,9 @@ fun AuthenticatedAppShell(
           onOpenMenu = {},
           onOpenAlerts = { showAlertsModal = true },
           feedback = feedback,
+          availableUpdate = availableUpdate,
+          onDownloadUpdate = onDownloadUpdate,
+          onDismissUpdate = onDismissUpdate,
           onDismissFeedback = onDismissFeedback,
           modifier = Modifier.weight(1f),
           content = content,
@@ -227,6 +235,9 @@ fun AuthenticatedAppShell(
           onOpenMenu = { scope.launch { drawerState.open() } },
           onOpenAlerts = { showAlertsModal = true },
           feedback = feedback,
+          availableUpdate = availableUpdate,
+          onDownloadUpdate = onDownloadUpdate,
+          onDismissUpdate = onDismissUpdate,
           onDismissFeedback = onDismissFeedback,
           modifier = Modifier.fillMaxSize(),
           content = content,
@@ -342,6 +353,9 @@ private fun MainScaffoldArea(
   onOpenMenu: () -> Unit,
   onOpenAlerts: () -> Unit,
   feedback: FeedbackBanner?,
+  availableUpdate: AppUpdateInfo?,
+  onDownloadUpdate: (AppUpdateInfo) -> Unit,
+  onDismissUpdate: () -> Unit,
   onDismissFeedback: () -> Unit,
   modifier: Modifier = Modifier,
   content: @Composable () -> Unit,
@@ -490,6 +504,18 @@ private fun MainScaffoldArea(
                 color = IvoryText,
               )
             }
+          }
+        }
+      }
+
+      AnimatedVisibility(visible = availableUpdate != null) {
+        availableUpdate?.let { update ->
+          Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+            AppUpdateBannerCard(
+              update = update,
+              onDownloadUpdate = { onDownloadUpdate(update) },
+              onDismiss = onDismissUpdate,
+            )
           }
         }
       }

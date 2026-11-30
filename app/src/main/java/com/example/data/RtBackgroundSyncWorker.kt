@@ -41,6 +41,21 @@ class RtBackgroundSyncWorker(
     val settingsMap = dao.getSettings().associate { it.kunci to it.nilai }
     val brandTitle = settingsMap["BRAND_TITLE"] ?: "SMART RT"
     val namaRt = settingsMap["NAMA_RT"] ?: "RT 32 / RW 07"
+    val configuredRepo = settingsMap["GITHUB_REPO"].orEmpty()
+
+    val updateInfo = AppUpdateChecker.checkForUpdate(ctx, configuredRepo).getOrNull()
+    if (updateInfo != null && updateInfo.latestVersionCode > AuthSessionManager.getLastNotifiedUpdateVersion(ctx)) {
+      val postedUpdate = SmartRtNotificationHelper.postAlertNotification(
+        context = ctx,
+        notificationId = 32002,
+        title = "$brandTitle · Pembaruan APK v${updateInfo.latestVersionName}",
+        message = "Versi baru (Build ${updateInfo.latestVersionCode}) telah dirilis di GitHub. Ketuk untuk mengunduh & memperbarui aplikasi.",
+        targetModuleKey = null,
+      )
+      if (postedUpdate) {
+        AuthSessionManager.setLastNotifiedUpdateVersion(ctx, updateInfo.latestVersionCode)
+      }
+    }
 
     val kasList = dao.observeKas().first()
     val pendingKas = kasList.count { it.status.lowercase() in setOf("", "menunggu", "pending") }

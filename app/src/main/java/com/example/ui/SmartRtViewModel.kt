@@ -4,6 +4,9 @@ import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
+import com.example.data.AppUpdateChecker
+import com.example.data.AppUpdateInfo
 import com.example.data.AuthCancelledException
 import com.example.data.AuthSessionManager
 import com.example.data.BrandingConfig
@@ -102,6 +105,31 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
 
   private val _pushNotifEnabled = MutableStateFlow(AuthSessionManager.isPushNotifEnabled(application))
   val pushNotifEnabled: StateFlow<Boolean> = _pushNotifEnabled.asStateFlow()
+
+  private val _availableUpdate = MutableStateFlow<AppUpdateInfo?>(null)
+  val availableUpdate: StateFlow<AppUpdateInfo?> = _availableUpdate.asStateFlow()
+
+  private val _updateCheckBusy = MutableStateFlow(false)
+  val updateCheckBusy: StateFlow<Boolean> = _updateCheckBusy.asStateFlow()
+
+  private val _updateStatusMessage = MutableStateFlow<String?>(null)
+  val updateStatusMessage: StateFlow<String?> = _updateStatusMessage.asStateFlow()
+
+  val githubRepoSetting: StateFlow<String> = repository.observeGithubRepo()
+    .map { saved ->
+      val normalized = AppUpdateChecker.normalizeRepoSlug(saved)
+      if (normalized.isNotEmpty()) {
+        AuthSessionManager.setGithubRepo(getApplication(), normalized)
+        normalized
+      } else {
+        AppUpdateChecker.resolveConfiguredRepo(getApplication())
+      }
+    }
+    .stateIn(
+      viewModelScope,
+      SharingStarted.WhileSubscribed(5000),
+      AppUpdateChecker.resolveConfiguredRepo(application),
+    )
 
   val brandingConfig: StateFlow<BrandingConfig> = repository.observeBrandingConfig()
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BrandingConfig())
@@ -403,6 +431,12 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
         _firebaseAuthUid.value = FirebaseAuthHelper.currentFirebaseUser()?.uid
       }
       _isSeedReady.value = true
+
+      // Automatically check GitHub Releases for a newer APK when repository is configured
+      val repoSlug = AppUpdateChecker.resolveConfiguredRepo(ctx)
+      if (repoSlug.isNotBlank()) {
+        checkForAppUpdate(manual = false)
+      }
     }
   }
 
@@ -708,6 +742,72 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
     runAction("Teks aplikasi dikembalikan ke setelan awal RT 32 RW 07.") { actor ->
       repository.resetBrandingConfig(actor)
     }
+  }
+
+  fun saveGithubRepo(rawRepo: String) {
+    val trimmed = rawRepo.trim()
+    val normalized = AppUpdateChecker.normalizeRepoSlug(trimmed)
+    if (trimmed.isNotEmpty() && normalized.isEmpty()) {
+      reportFeedback("Format repo tidak valid. Gunakan owner/nama-repo atau tautan GitHub.", isError = true)
+      return
+    }
+    runAction(
+      if (normalized.isNotEmpty()) {
+        "Repo update GitHub ($normalized) disimpan."
+      } else {
+        "Repo update dikembalikan ke setelan otomatis build GitHub."
+      },
+    ) { actor ->
+      repository.saveGithubRepo(actor, normalized)
+      AuthSessionManager.setGithubRepo(getApplication(), normalized)
+      checkForAppUpdate(manual = true)
+    }
+  }
+
+  fun checkForAppUpdate(manual: Boolean = false) {
+    viewModelScope.launch {
+      val ctx = getApplication<Application>()
+      val repoSlug = githubRepoSetting.value.ifBlank { AppUpdateChecker.resolveConfiguredRepo(ctx) }
+      if (repoSlug.isBlank()) {
+        if (manual) {
+          _updateStatusMessage.value = "Isi nama repositori GitHub (owner/repo) atau build APK melalui GitHub Actions terlebih dahulu."
+          reportFeedback(_updateStatusMessage.value!!, isError = true)
+        }
+        return@launch
+      }
+      _updateCheckBusy.value = true
+      if (manual) {
+        _updateStatusMessage.value = "Memeriksa rilis terbaru di GitHub ($repoSlug)..."
+      }
+      val result = AppUpdateChecker.checkForUpdate(ctx, repoSlug)
+      _updateCheckBusy.value = false
+      result.onSuccess { info ->
+        _availableUpdate.value = info
+        if (info != null) {
+          _updateStatusMessage.value =
+            "Pembaruan tersedia: v${info.latestVersionName} (Build ${info.latestVersionCode})."
+          if (manual) {
+            reportFeedback("Versi baru v${info.latestVersionName} tersedia untuk diunduh.")
+          }
+        } else {
+          _updateStatusMessage.value =
+            "Aplikasi sudah versi terbaru (v${BuildConfig.VERSION_NAME}, Build ${BuildConfig.VERSION_CODE})."
+          if (manual) {
+            reportFeedback(_updateStatusMessage.value!!)
+          }
+        }
+      }.onFailure { err ->
+        if (manual) {
+          val msg = "Gagal mengecek update GitHub: ${err.localizedMessage ?: "Periksa koneksi internet."}"
+          _updateStatusMessage.value = msg
+          reportFeedback(msg, isError = true)
+        }
+      }
+    }
+  }
+
+  fun dismissUpdateBanner() {
+    _availableUpdate.value = null
   }
 
   // Module Actions

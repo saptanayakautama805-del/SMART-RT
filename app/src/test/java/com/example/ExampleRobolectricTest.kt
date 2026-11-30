@@ -3,6 +3,7 @@ package com.example
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.AppUpdateChecker
 import com.example.data.BrandingConfig
 import com.example.data.KasExportManager
 import com.example.data.RegionInfo
@@ -207,5 +208,46 @@ class ExampleRobolectricTest {
     )
     assertTrue(pdfBytes.size > 500)
     assertEquals("%PDF", String(pdfBytes.copyOfRange(0, 4), Charsets.US_ASCII))
+  }
+
+  @Test
+  fun `github release parser detects newer apk build and normalizes repo url`() {
+    assertEquals("rt32/smart-rt", AppUpdateChecker.normalizeRepoSlug("https://github.com/rt32/smart-rt.git"))
+    assertEquals("rt32/smart-rt", AppUpdateChecker.normalizeRepoSlug("rt32/smart-rt"))
+    assertEquals("", AppUpdateChecker.normalizeRepoSlug("invalid repo"))
+
+    val sampleRelease = """
+      {
+        "name": "SMART RT 32 v1.0.12 (Build 112)",
+        "body": "Pembaruan otomatis.\nVersion: 1.0.12\nBuild: 112",
+        "html_url": "https://github.com/rt32/smart-rt/releases/tag/latest-apk",
+        "published_at": "2026-11-30T09:00:00Z",
+        "assets": [
+          {
+            "name": "SMART-RT-32.apk",
+            "browser_download_url": "https://github.com/rt32/smart-rt/releases/download/latest-apk/SMART-RT-32.apk"
+          }
+        ]
+      }
+    """.trimIndent()
+
+    val update = AppUpdateChecker.parseReleaseJson(
+      jsonText = sampleRelease,
+      repoSlug = "rt32/smart-rt",
+      currentVersionCode = 105,
+    )
+    assertEquals(112, update?.latestVersionCode)
+    assertEquals("1.0.12", update?.latestVersionName)
+    assertEquals(
+      "https://github.com/rt32/smart-rt/releases/download/latest-apk/SMART-RT-32.apk",
+      update?.downloadUrl,
+    )
+
+    val noUpdate = AppUpdateChecker.parseReleaseJson(
+      jsonText = sampleRelease,
+      repoSlug = "rt32/smart-rt",
+      currentVersionCode = 112,
+    )
+    assertNull(noUpdate)
   }
 }

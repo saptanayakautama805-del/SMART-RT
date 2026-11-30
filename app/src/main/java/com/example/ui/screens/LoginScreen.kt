@@ -73,12 +73,14 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.AppUpdateInfo
 import com.example.data.BrandingConfig
 import com.example.data.KegiatanEntity
 import com.example.data.PengumumanEntity
 import com.example.data.PublicKasSummary
 import com.example.data.RegionInfo
 import com.example.data.SecurityUtils
+import com.example.ui.components.AppUpdateBannerCard
 import com.example.ui.components.AurumBrandEmblem
 import com.example.ui.components.AurumCard
 import com.example.ui.components.AurumGoldButton
@@ -107,9 +109,12 @@ fun LoginScreen(
   publicKas: PublicKasSummary,
   publicPengumuman: List<PengumumanEntity>,
   publicKegiatan: List<KegiatanEntity>,
+  availableUpdate: AppUpdateInfo?,
   isLoading: Boolean,
   errorMessage: String?,
   noticeMessage: String?,
+  onDownloadUpdate: (AppUpdateInfo) -> Unit,
+  onDismissUpdate: () -> Unit,
   onLogin: (username: String, password: String) -> Unit,
   onClearError: () -> Unit,
 ) {
@@ -169,6 +174,15 @@ fun LoginScreen(
         onOpenLogin = { showLoginDialog = true },
         modifier = if (isWide) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().widthIn(max = 560.dp),
       )
+
+      if (availableUpdate != null) {
+        AppUpdateBannerCard(
+          update = availableUpdate,
+          onDownloadUpdate = { onDownloadUpdate(availableUpdate) },
+          onDismiss = onDismissUpdate,
+          modifier = if (isWide) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().widthIn(max = 560.dp),
+        )
+      }
 
       if (isWide) {
         Row(

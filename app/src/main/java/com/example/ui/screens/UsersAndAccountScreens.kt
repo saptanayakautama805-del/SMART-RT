@@ -48,12 +48,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.data.AppUpdateInfo
 import com.example.data.BrandingConfig
 import com.example.data.RegionInfo
 import com.example.data.SmartRtNotificationHelper
 import com.example.data.UserEntity
 import com.example.data.UserRole
 import com.example.data.WargaEntity
+import com.example.ui.components.AppUpdateSettingsCard
 import com.example.ui.components.AurumCard
 import com.example.ui.components.AurumGoldButton
 import com.example.ui.components.AurumOutlinedButton
@@ -82,6 +84,10 @@ fun UsersAndSettingsScreen(
   cloudSyncConnected: Boolean,
   cloudSyncBusy: Boolean,
   cloudSyncStatus: String?,
+  githubRepo: String,
+  availableUpdate: AppUpdateInfo?,
+  updateCheckBusy: Boolean,
+  updateStatusMessage: String?,
   onSaveMemberAccount: (
     existingUserId: String?,
     username: String,
@@ -96,6 +102,9 @@ fun UsersAndSettingsScreen(
   onSaveSettings: (Boolean, String, String, String) -> Unit,
   onSaveBranding: (BrandingConfig) -> Unit,
   onResetBranding: () -> Unit,
+  onSaveGithubRepo: (String) -> Unit,
+  onCheckForUpdate: () -> Unit,
+  onDownloadUpdate: (AppUpdateInfo) -> Unit,
   onTogglePushNotif: (Boolean) -> Unit,
   onRequestNotifPermission: () -> Unit,
   onTestBackgroundNotification: () -> Unit,
@@ -461,6 +470,17 @@ fun UsersAndSettingsScreen(
       onToggle = onTogglePushNotif,
       onRequestPermission = onRequestNotifPermission,
       onTestBackgroundNotif = onTestBackgroundNotification,
+    )
+
+    // Automatic APK Update Settings via GitHub Releases
+    AppUpdateSettingsCard(
+      configuredRepo = githubRepo,
+      availableUpdate = availableUpdate,
+      isChecking = updateCheckBusy,
+      statusMessage = updateStatusMessage,
+      onSaveRepo = onSaveGithubRepo,
+      onCheckNow = onCheckForUpdate,
+      onDownloadUpdate = onDownloadUpdate,
     )
 
     // Optional Cloud Firestore Backup & Restore

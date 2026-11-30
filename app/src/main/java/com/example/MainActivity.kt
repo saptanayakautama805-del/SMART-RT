@@ -27,6 +27,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.AppUpdateChecker
+import com.example.data.AppUpdateInfo
 import com.example.data.AppVisibilityTracker
 import com.example.data.RtBackgroundSyncWorker
 import com.example.data.SmartRtNotificationHelper
@@ -106,6 +108,10 @@ fun SmartRtApp(viewModel: SmartRtViewModel) {
   val loginLoading by viewModel.loginLoading.collectAsStateWithLifecycle()
   val loginError by viewModel.loginError.collectAsStateWithLifecycle()
   val feedback by viewModel.feedback.collectAsStateWithLifecycle()
+  val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
+  val updateCheckBusy by viewModel.updateCheckBusy.collectAsStateWithLifecycle()
+  val updateStatusMessage by viewModel.updateStatusMessage.collectAsStateWithLifecycle()
+  val githubRepoSetting by viewModel.githubRepoSetting.collectAsStateWithLifecycle()
 
   val dashboardStats by viewModel.dashboardStats.collectAsStateWithLifecycle()
   val wargaList by viewModel.wargaList.collectAsStateWithLifecycle()
@@ -164,6 +170,13 @@ fun SmartRtApp(viewModel: SmartRtViewModel) {
     return
   }
 
+  val openUpdateInBrowser: (AppUpdateInfo) -> Unit = { update ->
+    val opened = AppUpdateChecker.openUpdateDownload(context, update)
+    if (!opened) {
+      viewModel.reportFeedback("Tidak dapat membuka browser untuk mengunduh pembaruan.", isError = true)
+    }
+  }
+
   val activeUser = currentUser
   if (activeUser == null) {
     LoginScreen(
@@ -172,9 +185,12 @@ fun SmartRtApp(viewModel: SmartRtViewModel) {
       publicKas = publicKas,
       publicPengumuman = publicPengumuman,
       publicKegiatan = publicKegiatan,
+      availableUpdate = availableUpdate,
       isLoading = loginLoading,
       errorMessage = loginError,
       noticeMessage = loginNotice,
+      onDownloadUpdate = openUpdateInBrowser,
+      onDismissUpdate = viewModel::dismissUpdateBanner,
       onLogin = { username, pass ->
         loginNotice = null
         viewModel.loginWithUsername(username, pass)
@@ -190,6 +206,9 @@ fun SmartRtApp(viewModel: SmartRtViewModel) {
         alerts = alerts,
         destination = destination,
         feedback = feedback,
+        availableUpdate = availableUpdate,
+        onDownloadUpdate = openUpdateInBrowser,
+        onDismissUpdate = viewModel::dismissUpdateBanner,
         onDismissFeedback = { viewModel.clearFeedback() },
         onNavigate = { viewModel.navigateTo(it) },
         onLogout = {
@@ -265,10 +284,17 @@ fun SmartRtApp(viewModel: SmartRtViewModel) {
             cloudSyncConnected = firebaseAuthUid != null,
             cloudSyncBusy = cloudSyncBusy,
             cloudSyncStatus = cloudSyncStatus,
+            githubRepo = githubRepoSetting,
+            availableUpdate = availableUpdate,
+            updateCheckBusy = updateCheckBusy,
+            updateStatusMessage = updateStatusMessage,
             onSaveMemberAccount = viewModel::saveMemberAccount,
             onSaveSettings = viewModel::saveSettings,
             onSaveBranding = viewModel::saveBrandingConfig,
             onResetBranding = viewModel::resetBrandingConfig,
+            onSaveGithubRepo = viewModel::saveGithubRepo,
+            onCheckForUpdate = { viewModel.checkForAppUpdate(manual = true) },
+            onDownloadUpdate = openUpdateInBrowser,
             onTogglePushNotif = viewModel::setPushNotifEnabled,
             onRequestNotifPermission = requestNotifPermission,
             onTestBackgroundNotification = viewModel::triggerBackgroundTestNotification,

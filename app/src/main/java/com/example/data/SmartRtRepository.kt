@@ -399,6 +399,10 @@ class SmartRtRepository(
     settings.firstOrNull { it.kunci == "PUBLIC_KAS" }?.nilai?.equals("true", ignoreCase = true) ?: true
   }
 
+  fun observeGithubRepo(): Flow<String> = dao.observeSettings().map { settings ->
+    settings.firstOrNull { it.kunci == "GITHUB_REPO" }?.nilai?.trim().orEmpty()
+  }
+
   fun observePublicKas(): Flow<PublicKasSummary> = combine(
     observePublicKasEnabled(),
     dao.observeKas(),
@@ -737,6 +741,18 @@ class SmartRtRepository(
     requireAdmin(actor)
     brandingToSettingsList(BrandingConfig()).forEach { dao.upsertSetting(it) }
     logActivity(actor, "Reset Teks & Branding", "Kembalikan teks default RT 32 RW 07")
+  }
+
+  suspend fun saveGithubRepo(actor: UserEntity, repoSlug: String) {
+    requireAdmin(actor)
+    dao.upsertSetting(
+      AppSettingEntity(
+        kunci = "GITHUB_REPO",
+        nilai = repoSlug,
+        keterangan = "Repositori GitHub untuk pembaruan APK otomatis (owner/repo)",
+      ),
+    )
+    logActivity(actor, "Atur Repo Update APK", repoSlug.ifBlank { "Otomatis dari build GitHub" })
   }
 
   suspend fun buildWorkspaceSnapshot(): RtWorkspaceSnapshot = RtWorkspaceSnapshot(
