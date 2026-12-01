@@ -882,6 +882,18 @@ class SmartRtRepository(
     logActivity(actor, "$nextStatus Transaksi Kas", "TransaksiID: $transaksiId (${SecurityUtils.formatRupiah(tx.nominal)})")
   }
 
+  suspend fun deleteKas(actor: UserEntity, transaksiId: String) {
+    requireAdmin(actor)
+    val existing = dao.findKasById(transaksiId)
+      ?: throw IllegalStateException("Transaksi kas tidak ditemukan.")
+    dao.deleteKas(transaksiId)
+    logActivity(
+      actor,
+      "Hapus E-Finance",
+      "TransaksiID: $transaksiId (${existing.kategori} · ${SecurityUtils.formatRupiah(existing.nominal)})",
+    )
+  }
+
   suspend fun saveSos(actor: UserEntity, item: SosLaporanEntity, isNew: Boolean): SosLaporanEntity {
     val role = UserRole.fromKey(actor.role)
     requirePermission(actor, if (isNew) "sos.create" else "sos.manage")

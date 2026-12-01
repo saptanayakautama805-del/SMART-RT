@@ -515,4 +515,30 @@ class KasRtFirestoreRepository(
       }
     }
   }
+
+  suspend fun deletePersonalKasTransaction(
+    ownerUid: String,
+    transaksiId: String,
+  ): Result<Unit> {
+    if (ownerUid.isBlank() || transaksiId.isBlank()) {
+      return Result.success(Unit)
+    }
+    val docRef = db.collection("users")
+      .document(ownerUid)
+      .collection("kas_transaksi")
+      .document(transaksiId)
+
+    return try {
+      docRef.delete().await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      try {
+        handleFirestoreError(e, OperationType.DELETE, docRef.path)
+      } catch (wrapped: Exception) {
+        Result.failure(wrapped)
+      }
+    }
+  }
 }

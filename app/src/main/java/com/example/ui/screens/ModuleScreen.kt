@@ -119,6 +119,7 @@ fun ModuleScreen(
   onDeleteSurat: (String) -> Unit,
   onSaveKas: (KasTransaksiEntity, Boolean, () -> Unit) -> Unit,
   onApproveKas: (String, Boolean) -> Unit,
+  onDeleteKas: (String) -> Unit = {},
   onSaveSos: (SosLaporanEntity, Boolean, () -> Unit) -> Unit,
   onDeleteSos: (String) -> Unit,
   onSaveLingkungan: (LingkunganEntity, Boolean, () -> Unit) -> Unit,
@@ -234,7 +235,7 @@ fun ModuleScreen(
       RtModule.FINANCE -> if (role == UserRole.WARGA) {
         "Transparansi Kas RT · Menampilkan seluruh pemasukan dan pengeluaran yang telah diperiksa serta disetujui Ketua RT / Super Admin."
       } else {
-        "Transaksi baru berstatus Menunggu. Ketua RT atau Super Admin harus memeriksa dan menyetujuinya sebelum masuk ke Realtime Kas RT. Transaksi kas tidak dapat dihapus demi jejak audit."
+        "Transaksi baru berstatus Menunggu. Ketua RT atau Super Admin harus memeriksa dan menyetujuinya sebelum masuk ke Realtime Kas RT. Hanya Super Admin yang dapat menghapus catatan kas jika terjadi kesalahan penulisan."
       }
       RtModule.SECURITY ->
         "Laporan E-Security tersimpan dan diteruskan ke pengurus. Untuk keadaan darurat mendesak, segera hubungi pengurus atau layanan darurat setempat."
@@ -637,17 +638,37 @@ fun ModuleScreen(
               style = MaterialTheme.typography.bodySmall,
               color = WarmMuted,
             )
-            if (canEditThis || (canApproveFinance && isPending)) {
+            if (canEditThis || canDelete || (canApproveFinance && isPending)) {
               Spacer(modifier = Modifier.height(10.dp))
               Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
               ) {
                 if (canEditThis) {
                   AurumOutlinedButton(
                     text = "Edit",
                     onClick = { editKas = tx; showAddEditDialog = true },
                   )
+                }
+                if (canDelete) {
+                  IconButton(
+                    onClick = {
+                      pendingDeleteConfirm = "${tx.kategori} (${tx.transaksiId})" to {
+                        onDeleteKas(tx.transaksiId)
+                      }
+                    },
+                    modifier = Modifier
+                      .size(48.dp)
+                      .testTag("delete_kas_button_${tx.transaksiId}"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Rounded.Delete,
+                      contentDescription = "Hapus Catatan Kas",
+                      tint = CoralRed,
+                      modifier = Modifier.size(20.dp),
+                    )
+                  }
                 }
                 if (canApproveFinance && isPending) {
                   Surface(

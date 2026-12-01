@@ -112,4 +112,15 @@ class ExampleUnitTest {
     assertEquals(1, summary.approvedCount)
     assertEquals(1, summary.pendingCount)
   }
+
+  @Test
+  fun rolePermissions_onlySuperAdminCanDeleteFinance() {
+    assertTrue(RolePermissions.canDelete(UserRole.SUPER_ADMIN, RtModule.FINANCE))
+    assertFalse(RolePermissions.canDelete(UserRole.SUPER_ADMIN, RtModule.MONITORING))
+    assertFalse(RolePermissions.canDelete(UserRole.KETUA_RT, RtModule.FINANCE))
+    assertFalse(RolePermissions.canDelete(UserRole.BENDAHARA, RtModule.FINANCE))
+    assertFalse(RolePermissions.canDelete(UserRole.SEKRETARIS, RtModule.FINANCE))
+    assertFalse(RolePermissions.canDelete(UserRole.PENGURUS, RtModule.FINANCE))
+    assertFalse(RolePermissions.canDelete(UserRole.WARGA, RtModule.FINANCE))
+  }
 }

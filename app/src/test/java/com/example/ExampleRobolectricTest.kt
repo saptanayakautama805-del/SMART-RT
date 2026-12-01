@@ -190,6 +190,34 @@ class ExampleRobolectricTest {
   }
 
   @Test
+  fun `only super admin can delete e-finance record`() = runBlocking {
+    val superAdmin = repo.loginByUsername("superadmin", "AurumAdmin#32")
+    val bendahara = repo.loginByUsername("bendahara32", "Bendahara#32")
+    val ketuaRt = repo.loginByUsername("ketuart32", "KetuaRT#32")
+
+    // Bendahara & Ketua RT cannot delete Kas record
+    var rejectedBendahara = false
+    try {
+      repo.deleteKas(bendahara, "KAS-010")
+    } catch (_: IllegalStateException) {
+      rejectedBendahara = true
+    }
+    assertTrue(rejectedBendahara)
+
+    var rejectedKetua = false
+    try {
+      repo.deleteKas(ketuaRt, "KAS-010")
+    } catch (_: IllegalStateException) {
+      rejectedKetua = true
+    }
+    assertTrue(rejectedKetua)
+
+    // Super Admin can delete Kas record (e.g., typo correction)
+    repo.deleteKas(superAdmin, "KAS-010")
+    assertNull(db.dao().findKasById("KAS-010"))
+  }
+
+  @Test
   fun `warga can view demografi and kas modules and update only own contact profile`() = runBlocking {
     val visible = RolePermissions.visibleModules(UserRole.WARGA)
     assertTrue(RtModule.DEMOGRAFI in visible)

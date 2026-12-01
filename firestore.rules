@@ -325,7 +325,7 @@ service cloud.firestore {
         && isValidKas(incoming(), userId)
         && incoming().ownerId == existing().ownerId
         && incoming().transaksiId == existing().transaksiId;
-      allow delete: if false;
+      allow delete: if isOwner(userId) && hasVerifiedEmail() && isValidId(transaksiId);
     }
 
     match /users/{userId}/rt_modules/{docKey} {

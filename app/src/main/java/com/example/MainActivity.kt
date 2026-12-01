@@ -273,6 +273,7 @@ fun SmartRtApp(viewModel: SmartRtViewModel) {
             onDeleteSurat = viewModel::deleteSurat,
             onSaveKas = viewModel::saveKas,
             onApproveKas = viewModel::approveOrRejectKas,
+            onDeleteKas = viewModel::deleteKas,
             onSaveSos = viewModel::saveSos,
             onDeleteSos = viewModel::deleteSos,
             onSaveLingkungan = viewModel::saveLingkungan,

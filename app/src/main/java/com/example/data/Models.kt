@@ -245,7 +245,7 @@ object RolePermissions {
   }
 
   fun canDelete(role: UserRole, module: RtModule): Boolean =
-    role == UserRole.SUPER_ADMIN && module != RtModule.MONITORING && module != RtModule.FINANCE
+    role == UserRole.SUPER_ADMIN && module != RtModule.MONITORING
 
   fun canApproveFinance(role: UserRole): Boolean =
     role == UserRole.SUPER_ADMIN || role == UserRole.KETUA_RT

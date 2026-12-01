@@ -1451,6 +1451,18 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
+  fun deleteKas(id: String) {
+    runAction("Catatan kas berhasil dihapus.") { actor ->
+      repository.deleteKas(actor, id)
+      val uid = _firebaseAuthUid.value
+      val ownerId = _workspaceOwnerId.value
+      if (!uid.isNullOrBlank() && uid == ownerId) {
+        kasRtFirestoreRepository?.deletePersonalKasTransaction(uid, id)
+      }
+      triggerWorkspacePublish(onlyLiveSections = setOf("kas"), onlyStaffBundles = setOf("kas_all"))
+    }
+  }
+
   fun saveSos(item: SosLaporanEntity, isNew: Boolean, onDone: () -> Unit) {
     runAction(if (isNew) "Laporan SOS dicatat." else "Laporan SOS diperbarui.") { actor ->
       val saved = repository.saveSos(actor, item, isNew)

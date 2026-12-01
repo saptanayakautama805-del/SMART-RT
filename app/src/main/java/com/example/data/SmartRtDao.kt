@@ -99,6 +99,9 @@ interface SmartRtDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsertKas(item: KasTransaksiEntity)
 
+  @Query("DELETE FROM kas WHERE transaksiId = :id")
+  suspend fun deleteKas(id: String)
+
   // SOS (E-Security)
   @Query("SELECT * FROM sos ORDER BY tanggal DESC")
   fun observeSos(): Flow<List<SosLaporanEntity>>
