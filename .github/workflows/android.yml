@@ -31,17 +31,7 @@ jobs:
           API_URL="https://api.github.com/repos/${{ github.repository }}/releases/tags/latest-apk"
           RELEASE_JSON="$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "$API_URL" 2>/dev/null || true)"
           if [ -n "$RELEASE_JSON" ]; then
-            PREV_BUILD="$(printf '%s' "$RELEASE_JSON" | python3 -c '
-import json, re, sys
-try:
-    data = json.load(sys.stdin)
-except Exception:
-    print(0)
-    sys.exit(0)
-text = "\n".join([str(data.get("name", "")), str(data.get("body", ""))] + [str(a.get("name", "")) for a in (data.get("assets") or [])])
-nums = [int(m) for m in re.findall(r"(?:Build|versionCode)[:\s]+(\d+)|-b(\d+)\.apk", text) for m in m if m]
-print(max(nums) if nums else 0)
-' || echo 0)"
+            PREV_BUILD="$(printf '%s' "$RELEASE_JSON" | python3 -c 'import json, re, sys; data = json.loads(sys.stdin.read() or "{}"); text = "\n".join([str(data.get("name", "")), str(data.get("body", ""))] + [str(a.get("name", "")) for a in (data.get("assets") or [])]); nums = [int(g) for m in re.findall(r"(?:Build|versionCode)[:\s]+(\d+)|-b(\d+)\.apk", text) for g in m if g]; print(max(nums) if nums else 0)' 2>/dev/null || echo 0)"
           fi
           if [ "$BASE_CODE" -le "$PREV_BUILD" ]; then
             VERSION_CODE=$((PREV_BUILD + 1))
@@ -229,17 +219,7 @@ print(max(nums) if nums else 0)
           API_URL="https://api.github.com/repos/${{ github.repository }}/releases/tags/latest-apk"
           RELEASE_JSON="$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "$API_URL" 2>/dev/null || true)"
           if [ -n "$RELEASE_JSON" ]; then
-            ASSET_IDS="$(printf '%s' "$RELEASE_JSON" | python3 -c '
-import json, sys
-try:
-    data = json.load(sys.stdin)
-except Exception:
-    sys.exit(0)
-for a in data.get("assets") or []:
-    name = str(a.get("name", ""))
-    if name.endswith(".apk") and name != "SMART-RT-32.apk":
-        print(a.get("id", ""))
-' || true)"
+            ASSET_IDS="$(printf '%s' "$RELEASE_JSON" | python3 -c 'import json, sys; data = json.loads(sys.stdin.read() or "{}"); print("\n".join(str(a.get("id", "")) for a in (data.get("assets") or []) if str(a.get("name", "")).endswith(".apk") and str(a.get("name", "")) != "SMART-RT-32.apk" and a.get("id")))' 2>/dev/null || true)"
             for ASSET_ID in $ASSET_IDS; do
               if [ -n "$ASSET_ID" ]; then
                 curl -fsSL -X DELETE \
