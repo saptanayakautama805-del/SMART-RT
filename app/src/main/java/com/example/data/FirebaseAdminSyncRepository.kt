@@ -99,6 +99,8 @@ data class CitizenRequestRemote(
   val recordId: String = "",
   val payload: Map<String, Any?> = emptyMap(),
   val status: String = "pending",
+  val recordStatus: String = "",
+  val staffNote: String = "",
 )
 
 sealed interface WorkspaceJoinStatus {
@@ -1062,6 +1064,37 @@ class FirebaseAdminSyncRepository(
     awaitClose { reg.remove() }
   }
 
+  suspend fun fetchStaffBundlesOnce(
+    bundleIds: List<String>,
+    workspaceId: String = DEFAULT_WORKSPACE_ID,
+  ): Result<List<StaffSyncBundle>> {
+    return try {
+      val bundles = mutableListOf<StaffSyncBundle>()
+      for (bundleId in bundleIds) {
+        val snap = db.collection("workspaces")
+          .document(workspaceId)
+          .collection("staff_sync")
+          .document(bundleId)
+          .get()
+          .await()
+        if (snap.exists()) {
+          @Suppress("UNCHECKED_CAST")
+          val rawItems = (snap.get("items") as? List<Map<String, Any?>>).orEmpty()
+          bundles += StaffSyncBundle(
+            bundleId = snap.getString("bundleId") ?: bundleId,
+            ownerId = snap.getString("ownerId") ?: "",
+            items = rawItems,
+          )
+        }
+      }
+      Result.success(bundles)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
+
   suspend fun submitCitizenRequest(
     ownerId: String,
     uid: String,
@@ -1130,6 +1163,46 @@ class FirebaseAdminSyncRepository(
             recordId = doc.getString("recordId") ?: "",
             payload = payload,
             status = doc.getString("status") ?: "pending",
+            recordStatus = doc.getString("recordStatus") ?: "",
+            staffNote = doc.getString("staffNote") ?: "",
+          )
+        }.orEmpty()
+        trySend(list)
+      }
+    awaitClose { reg.remove() }
+  }
+
+  fun observeMyCitizenRequests(
+    uid: String,
+    workspaceId: String = DEFAULT_WORKSPACE_ID,
+  ): Flow<List<CitizenRequestRemote>> = callbackFlow {
+    val path = "workspaces/$workspaceId/citizen_requests"
+    val reg = db.collection("workspaces")
+      .document(workspaceId)
+      .collection("citizen_requests")
+      .whereEqualTo("submittedByUid", uid)
+      .addSnapshotListener { snap, err ->
+        if (err != null) {
+          try {
+            handleFirestoreError(err, OperationType.LIST, path)
+          } catch (wrapped: Exception) {
+            close(wrapped)
+          }
+          return@addSnapshotListener
+        }
+        val list = snap?.documents?.mapNotNull { doc ->
+          @Suppress("UNCHECKED_CAST")
+          val payload = (doc.get("payload") as? Map<String, Any?>).orEmpty()
+          CitizenRequestRemote(
+            requestId = doc.id,
+            ownerId = doc.getString("ownerId") ?: "",
+            submittedByUid = doc.getString("submittedByUid") ?: "",
+            requestType = doc.getString("requestType") ?: "",
+            recordId = doc.getString("recordId") ?: "",
+            payload = payload,
+            status = doc.getString("status") ?: "pending",
+            recordStatus = doc.getString("recordStatus") ?: "",
+            staffNote = doc.getString("staffNote") ?: "",
           )
         }.orEmpty()
         trySend(list)
@@ -1154,6 +1227,45 @@ class FirebaseAdminSyncRepository(
           ),
         )
         .await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      try {
+        handleFirestoreError(e, OperationType.UPDATE, path)
+      } catch (wrapped: Exception) {
+        Result.failure(wrapped)
+      }
+    }
+  }
+
+  suspend fun updateCitizenRequestResolution(
+    ownerId: String,
+    recordId: String,
+    recordStatus: String,
+    staffNote: String,
+    workspaceId: String = DEFAULT_WORKSPACE_ID,
+  ): Result<Unit> {
+    if (ownerId.isBlank() || recordId.isBlank()) return Result.success(Unit)
+    val path = "workspaces/$workspaceId/citizen_requests"
+    return try {
+      val snap = db.collection("workspaces")
+        .document(workspaceId)
+        .collection("citizen_requests")
+        .whereEqualTo("ownerId", ownerId)
+        .get()
+        .await()
+      val matching = snap.documents.filter { it.getString("recordId") == recordId }
+      for (doc in matching) {
+        doc.reference.update(
+          mapOf(
+            "status" to "processed",
+            "recordStatus" to recordStatus.trim().take(40),
+            "staffNote" to staffNote.trim().take(500),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          ),
+        ).await()
+      }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e

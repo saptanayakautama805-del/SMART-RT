@@ -682,13 +682,13 @@ fun UsersAndSettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                   ) {
                     AurumOutlinedButton(
-                      text = "Jadikan Pengurus",
-                      onClick = { onUpdateWorkspaceMemberRole(member.memberUid, UserRole.PENGURUS.key, "aktif") },
+                      text = "Ketua RT",
+                      onClick = { onUpdateWorkspaceMemberRole(member.memberUid, UserRole.KETUA_RT.key, "aktif") },
                       modifier = Modifier.weight(1f),
                     )
                     AurumOutlinedButton(
-                      text = "Jadikan Warga",
-                      onClick = { onUpdateWorkspaceMemberRole(member.memberUid, UserRole.WARGA.key, "aktif") },
+                      text = "Bendahara",
+                      onClick = { onUpdateWorkspaceMemberRole(member.memberUid, UserRole.BENDAHARA.key, "aktif") },
                       modifier = Modifier.weight(1f),
                     )
                   }
@@ -697,8 +697,23 @@ fun UsersAndSettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                   ) {
                     AurumOutlinedButton(
-                      text = "Ketua RT",
-                      onClick = { onUpdateWorkspaceMemberRole(member.memberUid, UserRole.KETUA_RT.key, "aktif") },
+                      text = "Sekretaris",
+                      onClick = { onUpdateWorkspaceMemberRole(member.memberUid, UserRole.SEKRETARIS.key, "aktif") },
+                      modifier = Modifier.weight(1f),
+                    )
+                    AurumOutlinedButton(
+                      text = "Pengurus",
+                      onClick = { onUpdateWorkspaceMemberRole(member.memberUid, UserRole.PENGURUS.key, "aktif") },
+                      modifier = Modifier.weight(1f),
+                    )
+                  }
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    AurumOutlinedButton(
+                      text = "Jadikan Warga",
+                      onClick = { onUpdateWorkspaceMemberRole(member.memberUid, UserRole.WARGA.key, "aktif") },
                       modifier = Modifier.weight(1f),
                     )
                     AurumOutlinedButton(

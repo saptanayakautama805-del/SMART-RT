@@ -91,6 +91,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
 
   private var firestoreSyncJob: Job? = null
   private val liveSyncJobs = mutableListOf<Job>()
+  private val hasStaffKasSynced = MutableStateFlow(false)
   private var pendingTargetModule: RtModule? = null
 
   private val _isSeedReady = MutableStateFlow(false)
@@ -495,6 +496,9 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
           val isSa = UserRole.fromKey(_currentUser.value?.role) == UserRole.SUPER_ADMIN
           joinAndStartLiveWorkspace(fbUser, createIfAdmin = isSa, silent = true)
         }
+      } else {
+        _workspaceStatus.value =
+          "Mode lokal: google-services.json belum terpasang di build APK ini. Untuk Live Sync Cloud di APK GitHub, tambahkan secret GOOGLE_SERVICES_JSON_BASE64 di GitHub Actions."
       }
 
       // Automatically check GitHub Releases for a newer APK when repository is configured
@@ -570,6 +574,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   private fun cancelLiveSyncJobs() {
     liveSyncJobs.forEach { it.cancel() }
     liveSyncJobs.clear()
+    hasStaffKasSynced.value = false
   }
 
   fun connectLiveWorkspace(activityContext: Context) {
@@ -728,27 +733,36 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    val isStaffOrOwner = ownerId == uid || memberRole in setOf(
+      "super_admin", "ketua_rt", "sekretaris", "bendahara", "pengurus",
+    )
+
     val kasRepo = kasRtFirestoreRepository
     if (kasRepo != null) {
       _kasSnapshotState.value = KasSnapshotUiState.Loading
       liveSyncJobs += viewModelScope.launch {
-        kasRepo.observeLiveKasSnapshot(publicKasEnabled = publicKasEnabled.value)
+        combine(
+          kasRepo.observeLiveKasSnapshot(publicKasEnabled = true),
+          publicKasEnabled,
+        ) { snapshot, isPublic -> snapshot to isPublic }
           .catch { err ->
             if (err is CancellationException) throw err
             val msg = err.message ?: "Sinkronisasi Kas RT terhenti"
             _kasSnapshotState.value = KasSnapshotUiState.Error(msg)
             _workspaceStatus.value = msg
           }
-          .collect { snapshot ->
+          .collect { (snapshot, isPublic) ->
             if (snapshot != null) {
               val syncedSummary = KasRtMapper.buildPublicKasSummary(
                 allKas = snapshot.transactions,
-                isPublic = publicKasEnabled.value,
+                isPublic = isPublic,
               )
               _kasSnapshotState.value = KasSnapshotUiState.Ready(
                 snapshot.copy(summary = syncedSummary),
               )
-              repository.applyLiveKasTransactions(snapshot.transactions)
+              if (!isStaffOrOwner || !hasStaffKasSynced.value) {
+                repository.applyLiveKasTransactions(snapshot.transactions)
+              }
             }
           }
       }
@@ -783,9 +797,6 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
       }
     }
 
-    val isStaffOrOwner = ownerId == uid || memberRole in setOf(
-      "super_admin", "ketua_rt", "sekretaris", "bendahara", "pengurus",
-    )
     if (isStaffOrOwner) {
       if (kasRepo != null) {
         liveSyncJobs += viewModelScope.launch {
@@ -796,13 +807,14 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
             }
             .collect { staffKas ->
               if (staffKas != null) {
+                hasStaffKasSynced.value = true
                 repository.applyStaffKasTransactions(staffKas)
               }
             }
         }
       }
 
-      val staffBundles = listOf("warga", "service", "security", "complaints", "votes", "members_auth")
+      val staffBundles = listOf("warga", "service", "security", "complaints", "votes", "members_auth", "logs")
       staffBundles.forEach { bundleId ->
         liveSyncJobs += viewModelScope.launch {
           syncRepo.observeStaffBundle(bundleId)
@@ -816,18 +828,6 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
               }
             }
         }
-      }
-    }
-
-    if (ownerId == uid) {
-      liveSyncJobs += viewModelScope.launch {
-        syncRepo.observeWorkspaceMembers(ownerId)
-          .catch { err ->
-            if (err is CancellationException) throw err
-          }
-          .collect { members ->
-            _workspaceMembers.value = members
-          }
       }
 
       liveSyncJobs += viewModelScope.launch {
@@ -848,10 +848,36 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
               if (appliedAny) {
                 publishWorkspaceChangesInternal(
                   onlyLiveSections = setOf("lingkungan"),
-                  onlyStaffBundles = setOf("warga", "service", "security", "complaints", "votes"),
+                  onlyStaffBundles = setOf("warga", "service", "security", "complaints", "votes", "logs"),
                 )
               }
             }
+          }
+      }
+    }
+
+    liveSyncJobs += viewModelScope.launch {
+      syncRepo.observeMyCitizenRequests(uid)
+        .catch { err ->
+          if (err is CancellationException) throw err
+        }
+        .collect { myRequests ->
+          myRequests.forEach { req ->
+            if (req.recordStatus.isNotBlank() || req.staffNote.isNotBlank()) {
+              repository.applyIncomingCitizenRequestResolution(req)
+            }
+          }
+        }
+    }
+
+    if (ownerId == uid) {
+      liveSyncJobs += viewModelScope.launch {
+        syncRepo.observeWorkspaceMembers(ownerId)
+          .catch { err ->
+            if (err is CancellationException) throw err
+          }
+          .collect { members ->
+            _workspaceMembers.value = members
           }
       }
     }
@@ -1272,7 +1298,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
           )
         }
       }
-      triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("members_auth"))
+      triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("members_auth", "logs"))
       onDone()
     }
   }
@@ -1285,21 +1311,21 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   ) {
     runAction("Pengaturan wilayah & publikasi Realtime Kas RT berhasil disimpan.") { actor ->
       repository.saveSettings(actor, publicKas, namaRt, kelurahan, kota)
-      triggerWorkspacePublish(onlyLiveSections = setOf("settings"), onlyStaffBundles = emptySet())
+      triggerWorkspacePublish(onlyLiveSections = setOf("settings"), onlyStaffBundles = setOf("logs"))
     }
   }
 
   fun saveBrandingConfig(branding: BrandingConfig) {
     runAction("Seluruh teks & identitas aplikasi berhasil diperbarui.") { actor ->
       repository.saveBrandingConfig(actor, branding)
-      triggerWorkspacePublish(onlyLiveSections = setOf("settings"), onlyStaffBundles = emptySet())
+      triggerWorkspacePublish(onlyLiveSections = setOf("settings"), onlyStaffBundles = setOf("logs"))
     }
   }
 
   fun resetBrandingConfig() {
     runAction("Teks aplikasi dikembalikan ke setelan awal RT 32 RW 07.") { actor ->
       repository.resetBrandingConfig(actor)
-      triggerWorkspacePublish(onlyLiveSections = setOf("settings"), onlyStaffBundles = emptySet())
+      triggerWorkspacePublish(onlyLiveSections = setOf("settings"), onlyStaffBundles = setOf("logs"))
     }
   }
 
@@ -1319,7 +1345,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
     ) { actor ->
       repository.saveGithubRepo(actor, normalized)
       AuthSessionManager.setGithubRepo(getApplication(), normalized)
-      triggerWorkspacePublish(onlyLiveSections = setOf("settings"), onlyStaffBundles = emptySet())
+      triggerWorkspacePublish(onlyLiveSections = setOf("settings"), onlyStaffBundles = setOf("logs"))
       checkForAppUpdate(manual = true)
     }
   }
@@ -1394,7 +1420,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
           ),
         )
       } else {
-        triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("warga"))
+        triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("warga", "logs"))
       }
       onDone()
     }
@@ -1403,7 +1429,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   fun deleteWarga(wargaId: String) {
     runAction("Data warga dihapus.") { actor ->
       repository.deleteWarga(actor, wargaId)
-      triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("warga"))
+      triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("warga", "logs"))
     }
   }
 
@@ -1424,7 +1450,16 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
           ),
         )
       } else {
-        triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("service"))
+        val ownerId = _workspaceOwnerId.value
+        if (!ownerId.isNullOrBlank()) {
+          firebaseSyncRepository?.updateCitizenRequestResolution(
+            ownerId = ownerId,
+            recordId = saved.pengajuanId,
+            recordStatus = saved.status,
+            staffNote = saved.catatanPengurus,
+          )
+        }
+        triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("service", "logs"))
       }
       onDone()
     }
@@ -1433,22 +1468,32 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   fun deleteSurat(id: String) {
     runAction("Pengajuan surat dihapus.") { actor ->
       repository.deletePengajuanSurat(actor, id)
-      triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("service"))
+      triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("service", "logs"))
     }
   }
 
   fun saveKas(item: KasTransaksiEntity, isNew: Boolean, onDone: () -> Unit) {
     runAction("Transaksi kas disimpan dengan status Menunggu persetujuan.") { actor ->
-      repository.saveKas(actor, item, isNew)
-      triggerWorkspacePublish(onlyLiveSections = setOf("kas"), onlyStaffBundles = setOf("kas_all"))
+      val savedTx = repository.saveKas(actor, item, isNew)
+      val uid = _firebaseAuthUid.value
+      val ownerId = _workspaceOwnerId.value
+      if (!uid.isNullOrBlank() && uid == ownerId) {
+        kasRtFirestoreRepository?.upsertPersonalKasTransaction(uid, savedTx)
+      }
+      triggerWorkspacePublish(onlyLiveSections = setOf("kas"), onlyStaffBundles = setOf("kas_all", "logs"))
       onDone()
     }
   }
 
   fun approveOrRejectKas(id: String, approve: Boolean) {
     runAction(if (approve) "Transaksi disetujui dan masuk ke Realtime Kas RT." else "Transaksi ditolak.") { actor ->
-      repository.approveOrRejectKas(actor, id, approve)
-      triggerWorkspacePublish(onlyLiveSections = setOf("kas"), onlyStaffBundles = setOf("kas_all"))
+      val updatedTx = repository.approveOrRejectKas(actor, id, approve)
+      val uid = _firebaseAuthUid.value
+      val ownerId = _workspaceOwnerId.value
+      if (!uid.isNullOrBlank() && uid == ownerId) {
+        kasRtFirestoreRepository?.upsertPersonalKasTransaction(uid, updatedTx)
+      }
+      triggerWorkspacePublish(onlyLiveSections = setOf("kas"), onlyStaffBundles = setOf("kas_all", "logs"))
     }
   }
 
@@ -1460,7 +1505,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
       if (!uid.isNullOrBlank() && uid == ownerId) {
         kasRtFirestoreRepository?.deletePersonalKasTransaction(uid, id)
       }
-      triggerWorkspacePublish(onlyLiveSections = setOf("kas"), onlyStaffBundles = setOf("kas_all"))
+      triggerWorkspacePublish(onlyLiveSections = setOf("kas"), onlyStaffBundles = setOf("kas_all", "logs"))
     }
   }
 
@@ -1482,7 +1527,16 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
           ),
         )
       } else {
-        triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("security"))
+        val ownerId = _workspaceOwnerId.value
+        if (!ownerId.isNullOrBlank()) {
+          firebaseSyncRepository?.updateCitizenRequestResolution(
+            ownerId = ownerId,
+            recordId = saved.sosId,
+            recordStatus = saved.status,
+            staffNote = "",
+          )
+        }
+        triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("security", "logs"))
       }
       onDone()
     }
@@ -1491,7 +1545,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   fun deleteSos(id: String) {
     runAction("Laporan SOS dihapus.") { actor ->
       repository.deleteSos(actor, id)
-      triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("security"))
+      triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("security", "logs"))
     }
   }
 
@@ -1511,7 +1565,16 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
           ),
         )
       } else {
-        triggerWorkspacePublish(onlyLiveSections = setOf("lingkungan"), onlyStaffBundles = emptySet())
+        val ownerId = _workspaceOwnerId.value
+        if (!ownerId.isNullOrBlank()) {
+          firebaseSyncRepository?.updateCitizenRequestResolution(
+            ownerId = ownerId,
+            recordId = saved.laporanId,
+            recordStatus = saved.status,
+            staffNote = "",
+          )
+        }
+        triggerWorkspacePublish(onlyLiveSections = setOf("lingkungan"), onlyStaffBundles = setOf("logs"))
       }
       onDone()
     }
@@ -1520,7 +1583,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   fun deleteLingkungan(id: String) {
     runAction("Laporan lingkungan dihapus.") { actor ->
       repository.deleteLingkungan(actor, id)
-      triggerWorkspacePublish(onlyLiveSections = setOf("lingkungan"), onlyStaffBundles = emptySet())
+      triggerWorkspacePublish(onlyLiveSections = setOf("lingkungan"), onlyStaffBundles = setOf("logs"))
     }
   }
 
@@ -1540,7 +1603,16 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
           ),
         )
       } else {
-        triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("complaints"))
+        val ownerId = _workspaceOwnerId.value
+        if (!ownerId.isNullOrBlank()) {
+          firebaseSyncRepository?.updateCitizenRequestResolution(
+            ownerId = ownerId,
+            recordId = saved.aduanId,
+            recordStatus = saved.status,
+            staffNote = saved.tanggapan,
+          )
+        }
+        triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("complaints", "logs"))
       }
       onDone()
     }
@@ -1549,14 +1621,14 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   fun deletePengaduan(id: String) {
     runAction("Pengaduan dihapus.") { actor ->
       repository.deletePengaduan(actor, id)
-      triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("complaints"))
+      triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("complaints", "logs"))
     }
   }
 
   fun savePolling(item: PollingEntity, isNew: Boolean, onDone: () -> Unit) {
     runAction(if (isNew) "Polling baru dibuat." else "Polling diperbarui.") { actor ->
       repository.savePolling(actor, item, isNew)
-      triggerWorkspacePublish(onlyLiveSections = setOf("democracy"), onlyStaffBundles = emptySet())
+      triggerWorkspacePublish(onlyLiveSections = setOf("democracy"), onlyStaffBundles = setOf("logs"))
       onDone()
     }
   }
@@ -1564,7 +1636,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   fun deletePolling(id: String) {
     runAction("Polling dihapus.") { actor ->
       repository.deletePolling(actor, id)
-      triggerWorkspacePublish(onlyLiveSections = setOf("democracy"), onlyStaffBundles = setOf("votes"))
+      triggerWorkspacePublish(onlyLiveSections = setOf("democracy"), onlyStaffBundles = setOf("votes", "logs"))
     }
   }
 
@@ -1584,7 +1656,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
           ),
         )
       } else {
-        triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("votes"))
+        triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("votes", "logs"))
       }
     }
   }
@@ -1592,7 +1664,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   fun savePengumuman(judul: String, isi: String, status: String, onDone: () -> Unit) {
     runAction("Pengumuman berhasil disimpan.") { actor ->
       repository.savePengumuman(actor, judul, isi, status)
-      triggerWorkspacePublish(onlyLiveSections = setOf("community"), onlyStaffBundles = emptySet())
+      triggerWorkspacePublish(onlyLiveSections = setOf("community"), onlyStaffBundles = setOf("logs"))
       onDone()
     }
   }
@@ -1600,7 +1672,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   fun saveKegiatan(item: KegiatanEntity, isNew: Boolean, onDone: () -> Unit) {
     runAction(if (isNew) "Kegiatan baru ditambahkan." else "Kegiatan diperbarui.") { actor ->
       repository.saveKegiatan(actor, item, isNew)
-      triggerWorkspacePublish(onlyLiveSections = setOf("community"), onlyStaffBundles = emptySet())
+      triggerWorkspacePublish(onlyLiveSections = setOf("community"), onlyStaffBundles = setOf("logs"))
       onDone()
     }
   }
@@ -1608,14 +1680,14 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   fun deleteKegiatan(id: String) {
     runAction("Kegiatan dihapus.") { actor ->
       repository.deleteKegiatan(actor, id)
-      triggerWorkspacePublish(onlyLiveSections = setOf("community"), onlyStaffBundles = emptySet())
+      triggerWorkspacePublish(onlyLiveSections = setOf("community"), onlyStaffBundles = setOf("logs"))
     }
   }
 
   fun saveUmkm(item: UmkmEntity, isNew: Boolean, onDone: () -> Unit) {
     runAction(if (isNew) "Usaha UMKM ditambahkan." else "Data UMKM diperbarui.") { actor ->
       repository.saveUmkm(actor, item, isNew)
-      triggerWorkspacePublish(onlyLiveSections = setOf("umkm"), onlyStaffBundles = emptySet())
+      triggerWorkspacePublish(onlyLiveSections = setOf("umkm"), onlyStaffBundles = setOf("logs"))
       onDone()
     }
   }
@@ -1623,7 +1695,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   fun deleteUmkm(id: String) {
     runAction("Data UMKM dihapus.") { actor ->
       repository.deleteUmkm(actor, id)
-      triggerWorkspacePublish(onlyLiveSections = setOf("umkm"), onlyStaffBundles = emptySet())
+      triggerWorkspacePublish(onlyLiveSections = setOf("umkm"), onlyStaffBundles = setOf("logs"))
     }
   }
 

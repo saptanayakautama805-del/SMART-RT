@@ -28,11 +28,9 @@ jobs:
         run: |
           BASE_CODE=$((100 + GITHUB_RUN_NUMBER))
           PREV_BUILD=0
-          API_URL="https://api.github.com/repos/${{ github.repository }}/releases/tags/latest-apk"
-          RELEASE_JSON="$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "$API_URL" 2>/dev/null || true)"
-          if [ -n "$RELEASE_JSON" ]; then
-            PREV_BUILD="$(printf '%s' "$RELEASE_JSON" | python3 -c 'import json, re, sys; data = json.loads(sys.stdin.read() or "{}"); text = "\n".join([str(data.get("name", "")), str(data.get("body", ""))] + [str(a.get("name", "")) for a in (data.get("assets") or [])]); nums = [int(g) for m in re.findall(r"(?:Build|versionCode)[:\s]+(\d+)|-b(\d+)\.apk", text) for g in m if g]; print(max(nums) if nums else 0)' 2>/dev/null || echo 0)"
-          fi
+          TAG_JSON="$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${{ github.repository }}/releases/tags/latest-apk" 2>/dev/null || true)"
+          RELEASES_JSON="$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${{ github.repository }}/releases?per_page=20" 2>/dev/null || true)"
+          PREV_BUILD="$(printf '%s\n%s' "$TAG_JSON" "$RELEASES_JSON" | python3 -c 'import json, re, sys; raw = sys.stdin.read(); nums = [int(g) for m in re.findall(r"(?:Build|versionCode)[:\s]+(\d+)|-b(\d+)\.apk", raw) for g in m if g]; print(max(nums) if nums else 0)' 2>/dev/null || echo 0)"
           if [ "$BASE_CODE" -le "$PREV_BUILD" ]; then
             VERSION_CODE=$((PREV_BUILD + 1))
           else
@@ -142,12 +140,20 @@ jobs:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           if [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
-            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
+            TRIMMED_GS="$(printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | sed -e 's/^[[:space:]]*//')"
+            if [[ "$TRIMMED_GS" == \{* ]]; then
+              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" > app/google-services.json
+            else
+              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d ' \t\r\n' | base64 -d > app/google-services.json
+            fi
+            echo "FIREBASE_CONFIGURED=true" >> "$GITHUB_ENV"
             echo "google-services.json disiapkan dari GitHub Secret (Live Sync Cloud Firestore aktif)."
           elif [ -f app/google-services.json ]; then
+            echo "FIREBASE_CONFIGURED=true" >> "$GITHUB_ENV"
             echo "Menggunakan app/google-services.json dari repositori."
           else
-            echo "::notice::GOOGLE_SERVICES_JSON_BASE64 belum diset di GitHub Secrets. Aplikasi tetap berjalan dalam mode lokal; tambahkan secret GOOGLE_SERVICES_JSON_BASE64 agar APK dari GitHub Actions mendukung Live Sync Cloud Firestore."
+            echo "FIREBASE_CONFIGURED=false" >> "$GITHUB_ENV"
+            echo "::warning::GOOGLE_SERVICES_JSON_BASE64 belum diset di GitHub Secrets! APK tetap bisa diinstal menimpa versi lama, tetapi Live Sync Cloud Firestore tidak aktif sampai secret GOOGLE_SERVICES_JSON_BASE64 ditambahkan di Settings -> Secrets and variables -> Actions."
           fi
 
       - name: Build Debug APK (with Version & Repo Metadata)
@@ -238,7 +244,6 @@ jobs:
 
       - name: Publish Latest APK to GitHub Releases
         uses: softprops/action-gh-release@v2
-        continue-on-error: true
         with:
           tag_name: latest-apk
           name: SMART RT 32 v${{ steps.version.outputs.version_name }} (Build ${{ steps.version.outputs.version_code }})
@@ -247,9 +252,25 @@ jobs:
             Version: ${{ steps.version.outputs.version_name }}
             Build: ${{ steps.version.outputs.version_code }}
             Signing SHA-1: ${{ steps.keystore.outputs.signing_sha1 }}
+            Firebase Realtime Cloud: ${{ env.FIREBASE_CONFIGURED }}
 
             Unduh file ${{ env.VERSIONED_APK }} (atau SMART-RT-32.apk) di bawah ini untuk memperbarui aplikasi langsung menimpa versi lama tanpa menghapus data.
           files: |
             ${{ env.VERSIONED_APK }}
             SMART-RT-32.apk
           make_latest: true
+
+      - name: Write Build & Realtime Status Summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### SMART RT 32 Build Summary"
+            echo "- **Version**: v${{ steps.version.outputs.version_name }} (Build ${{ steps.version.outputs.version_code }})"
+            echo "- **Signing SHA-1**: \`${{ steps.keystore.outputs.signing_sha1 }}\`"
+            if [ "${FIREBASE_CONFIGURED:-false}" = "true" ]; then
+              echo "- **Realtime Cloud Firestore**: AKTIF (\`google-services.json\` terpasang)"
+            else
+              echo "- **Realtime Cloud Firestore**: BELUM AKTIF di GitHub Actions — tambahkan secret \`GOOGLE_SERVICES_JSON_BASE64\` di *Settings -> Secrets and variables -> Actions* (berisi isi file \`app/google-services.json\` dari AI Studio) lalu jalankan ulang workflow ini agar APK GitHub mendukung Live Sync Realtime."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

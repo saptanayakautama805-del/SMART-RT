@@ -5,14 +5,18 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.AppUpdateChecker
 import com.example.data.BrandingConfig
+import com.example.data.CitizenRequestRemote
 import com.example.data.KasExportManager
 import com.example.data.KasTransaksiEntity
 import com.example.data.LocalDataBackupManager
+import com.example.data.PengaduanEntity
+import com.example.data.PengajuanSuratEntity
 import com.example.data.RegionInfo
 import com.example.data.RolePermissions
 import com.example.data.RtModule
 import com.example.data.SmartRtDatabase
 import com.example.data.SmartRtRepository
+import com.example.data.StaffSyncBundle
 import com.example.data.UserRole
 import com.example.data.WargaEntity
 import androidx.compose.ui.test.assertWidthIsAtLeast
@@ -467,5 +471,82 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("login_submit_button").assertExists().assertWidthIsAtLeast(180.dp)
     composeTestRule.onNodeWithTag("dialog_firebase_auth_button").assertExists().assertWidthIsAtLeast(180.dp)
     composeTestRule.onNodeWithTag("credentials_guide_button").assertExists()
+  }
+
+  @Test
+  fun `staff logs bundle and citizen request resolution sync round-trip updates local room tables`() = runBlocking {
+    val superAdmin = repo.loginByUsername("superadmin", "AurumAdmin#32")
+    repo.saveWarga(
+      actor = superAdmin,
+      item = WargaEntity("", "Realtime Test Warga", "08111122233", "Jl. RT 32", "Blok A", "Tetap", "2026-12-01"),
+      isNew = true,
+    )
+
+    val bundles = repo.buildStaffWorkspaceBundles()
+    val logsItems = bundles["logs"].orEmpty()
+    assertTrue(logsItems.any { it["aktivitas"] == "Tambah E-Demografi" })
+
+    db.dao().insertLog(
+      com.example.data.LogAktivitasEntity("LOG-PRE", "USR-001", "Pre", "Local", "2026-12-01", 10L),
+    )
+    repo.applyStaffWorkspaceBundle(
+      StaffSyncBundle(
+        bundleId = "logs",
+        ownerId = "admin-uid",
+        items = listOf(
+          mapOf(
+            "logId" to "LOG-REMOTE-1",
+            "userId" to "USR-002",
+            "aktivitas" to "Setujui Transaksi Kas",
+            "keterangan" to "Synced live",
+            "tanggal" to "2026-12-01 10:00",
+            "createdAtMillis" to 999999L,
+          ),
+        ),
+      ),
+    )
+    val logs = db.dao().getLogsSnapshot()
+    assertTrue(logs.any { it.logId == "LOG-REMOTE-1" && it.keterangan == "Synced live" })
+
+    db.dao().upsertPengajuanSurat(
+      PengajuanSuratEntity("SRT-900", "WRG-001", "Domisili", "Keperluan kerja", "Menunggu", "", "2026-12-01"),
+    )
+    db.dao().upsertPengaduan(
+      PengaduanEntity("ADU-900", "WRG-001", "Lampu Mati", "Gang A gelap", "2026-12-01", "Menunggu", ""),
+    )
+
+    val suratApplied = repo.applyIncomingCitizenRequestResolution(
+      CitizenRequestRemote(
+        requestId = "REQ-1",
+        ownerId = "admin-uid",
+        submittedByUid = "warga-uid",
+        requestType = "surat",
+        recordId = "SRT-900",
+        status = "processed",
+        recordStatus = "Disetujui",
+        staffNote = "Silakan ambil di Sekretariat",
+      ),
+    )
+    assertTrue(suratApplied)
+    val updatedSurat = db.dao().findPengajuanSuratById("SRT-900")!!
+    assertEquals("Disetujui", updatedSurat.status)
+    assertEquals("Silakan ambil di Sekretariat", updatedSurat.catatanPengurus)
+
+    val aduanApplied = repo.applyIncomingCitizenRequestResolution(
+      CitizenRequestRemote(
+        requestId = "REQ-2",
+        ownerId = "admin-uid",
+        submittedByUid = "warga-uid",
+        requestType = "pengaduan",
+        recordId = "ADU-900",
+        status = "processed",
+        recordStatus = "Selesai",
+        staffNote = "Lampu LED baru telah dipasang",
+      ),
+    )
+    assertTrue(aduanApplied)
+    val updatedAduan = db.dao().findPengaduanById("ADU-900")!!
+    assertEquals("Selesai", updatedAduan.status)
+    assertEquals("Lampu LED baru telah dipasang", updatedAduan.tanggapan)
   }
 }

@@ -83,6 +83,9 @@ interface SmartRtDao {
   @Query("SELECT * FROM pengajuan_surat ORDER BY tanggalPengajuan DESC")
   fun observePengajuanSurat(): Flow<List<PengajuanSuratEntity>>
 
+  @Query("SELECT * FROM pengajuan_surat WHERE pengajuanId = :id LIMIT 1")
+  suspend fun findPengajuanSuratById(id: String): PengajuanSuratEntity?
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsertPengajuanSurat(item: PengajuanSuratEntity)
 
@@ -106,6 +109,9 @@ interface SmartRtDao {
   @Query("SELECT * FROM sos ORDER BY tanggal DESC")
   fun observeSos(): Flow<List<SosLaporanEntity>>
 
+  @Query("SELECT * FROM sos WHERE sosId = :id LIMIT 1")
+  suspend fun findSosById(id: String): SosLaporanEntity?
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsertSos(item: SosLaporanEntity)
 
@@ -115,6 +121,9 @@ interface SmartRtDao {
   // Pengaduan (E-Complaint)
   @Query("SELECT * FROM pengaduan ORDER BY tanggal DESC")
   fun observePengaduan(): Flow<List<PengaduanEntity>>
+
+  @Query("SELECT * FROM pengaduan WHERE aduanId = :id LIMIT 1")
+  suspend fun findPengaduanById(id: String): PengaduanEntity?
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsertPengaduan(item: PengaduanEntity)
@@ -168,6 +177,9 @@ interface SmartRtDao {
   @Query("SELECT * FROM lingkungan ORDER BY tanggal DESC")
   fun observeLingkungan(): Flow<List<LingkunganEntity>>
 
+  @Query("SELECT * FROM lingkungan WHERE laporanId = :id LIMIT 1")
+  suspend fun findLingkunganById(id: String): LingkunganEntity?
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsertLingkungan(item: LingkunganEntity)
 
@@ -180,6 +192,9 @@ interface SmartRtDao {
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertLog(log: LogAktivitasEntity)
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertLogs(items: List<LogAktivitasEntity>)
 
   // Snapshot helpers for full Firestore sync
   @Query("SELECT * FROM warga")

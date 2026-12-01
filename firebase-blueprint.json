@@ -164,6 +164,8 @@
         "recordId": { "type": "string" },
         "payload": { "type": "object" },
         "status": { "type": "string", "enum": ["pending", "processed"] },
+        "recordStatus": { "type": "string" },
+        "staffNote": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

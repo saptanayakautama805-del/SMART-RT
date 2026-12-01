@@ -288,10 +288,11 @@ test("Promoted staff can update live sections and read/write staff_sync bundles;
   );
 });
 
-test("Citizen submits citizen_request and queries only own submissions; admin queries owner requests", async () => {
+test("Citizen submits citizen_request and queries only own submissions; admin and staff query requests and write resolution", async () => {
   await seedWorkspaceAndRoles();
   const wargaDb = verifiedAuth(WARGA_UID, "budi@gmail.com");
   const adminDb = verifiedAuth(ADMIN_UID, "admin@rt32.id");
+  const staffDb = verifiedAuth(STAFF_UID, "ketua@rt32.id");
   const past = new Date(Date.now() - 2000);
 
   const reqRef = wargaDb
@@ -299,6 +300,21 @@ test("Citizen submits citizen_request and queries only own submissions; admin qu
     .doc(WORKSPACE_ID)
     .collection("citizen_requests")
     .doc("REQ-001");
+
+  // Citizen cannot pre-forge recordStatus on create
+  await assertFails(
+    reqRef.set({
+      ownerId: ADMIN_UID,
+      submittedByUid: WARGA_UID,
+      requestType: "surat",
+      recordId: "SRT-001",
+      payload: { jenisSurat: "Domisili" },
+      status: "pending",
+      recordStatus: "Disetujui",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
 
   await assertSucceeds(
     reqRef.set({
@@ -313,7 +329,7 @@ test("Citizen submits citizen_request and queries only own submissions; admin qu
     })
   );
 
-  // Filtered query by submittedByUid succeeds; unfiltered list fails
+  // Filtered query by submittedByUid succeeds; unfiltered list fails for citizen
   await assertSucceeds(
     wargaDb
       .collection("workspaces")
@@ -326,7 +342,7 @@ test("Citizen submits citizen_request and queries only own submissions; admin qu
     wargaDb.collection("workspaces").doc(WORKSPACE_ID).collection("citizen_requests").get()
   );
 
-  // Admin queries by ownerId and marks request processed
+  // Admin and promoted staff query by ownerId and write resolution status/note
   await assertSucceeds(
     adminDb
       .collection("workspaces")
@@ -336,13 +352,23 @@ test("Citizen submits citizen_request and queries only own submissions; admin qu
       .get()
   );
   await assertSucceeds(
-    adminDb
+    staffDb
+      .collection("workspaces")
+      .doc(WORKSPACE_ID)
+      .collection("citizen_requests")
+      .where("ownerId", "==", ADMIN_UID)
+      .get()
+  );
+  await assertSucceeds(
+    staffDb
       .collection("workspaces")
       .doc(WORKSPACE_ID)
       .collection("citizen_requests")
       .doc("REQ-001")
       .update({
         status: "processed",
+        recordStatus: "Disetujui",
+        staffNote: "Surat siap diambil di rumah Ketua RT.",
         updatedAt: new Date(Date.now() - 500),
       })
   );

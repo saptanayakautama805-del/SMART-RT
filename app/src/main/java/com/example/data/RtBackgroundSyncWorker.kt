@@ -35,13 +35,21 @@ class RtBackgroundSyncWorker(
     val repo = SmartRtRepository(dao)
     repo.ensureSeeded()
 
-    // Pull latest Kas, Pengumuman, and Settings from Cloud Firestore if connected
+    // Pull all latest live sections and permitted staff bundles from Cloud Firestore if connected
     if (FirebaseApp.getApps(ctx).isNotEmpty() && FirebaseAuthHelper.currentFirebaseUser() != null) {
       runCatching {
         val syncRepo = FirebaseAdminSyncRepository.create(ctx)
-        val sections = syncRepo.fetchLiveSectionsOnce(listOf("settings", "kas", "community")).getOrNull().orEmpty()
+        val sections = syncRepo.fetchLiveSectionsOnce(
+          listOf("settings", "kas", "community", "democracy", "umkm", "lingkungan"),
+        ).getOrNull().orEmpty()
         sections.forEach { section ->
           repo.applyLiveWorkspaceSection(section)
+        }
+        val staffBundles = syncRepo.fetchStaffBundlesOnce(
+          listOf("kas_all", "service", "security", "complaints"),
+        ).getOrNull().orEmpty()
+        staffBundles.forEach { bundle ->
+          repo.applyStaffWorkspaceBundle(bundle)
         }
       }
     }

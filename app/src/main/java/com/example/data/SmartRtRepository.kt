@@ -756,6 +756,9 @@ class SmartRtRepository(
   suspend fun applyIncomingCitizenRequest(req: CitizenRequestRemote): Boolean =
     WorkspaceSyncMapper.applyCitizenRequest(dao, req)
 
+  suspend fun applyIncomingCitizenRequestResolution(req: CitizenRequestRemote): Boolean =
+    WorkspaceSyncMapper.applyCitizenRequestResolution(dao, req)
+
   // ==================== MODULE MUTATIONS ====================
   suspend fun saveWarga(actor: UserEntity, item: WargaEntity, isNew: Boolean): WargaEntity {
     val role = UserRole.fromKey(actor.role)
@@ -828,7 +831,7 @@ class SmartRtRepository(
     logActivity(actor, "Hapus E-Service", "PengajuanID: $id")
   }
 
-  suspend fun saveKas(actor: UserEntity, item: KasTransaksiEntity, isNew: Boolean) {
+  suspend fun saveKas(actor: UserEntity, item: KasTransaksiEntity, isNew: Boolean): KasTransaksiEntity {
     val role = UserRole.fromKey(actor.role)
     requirePermission(actor, "kas.write")
     if (item.nominal <= 0L) throw IllegalArgumentException("Nominal harus lebih besar dari nol.")
@@ -860,9 +863,10 @@ class SmartRtRepository(
     )
     dao.upsertKas(finalItem)
     logActivity(actor, if (isNew) "Tambah E-Finance" else "Koreksi E-Finance", "TransaksiID: ${finalItem.transaksiId}")
+    return finalItem
   }
 
-  suspend fun approveOrRejectKas(actor: UserEntity, transaksiId: String, approve: Boolean) {
+  suspend fun approveOrRejectKas(actor: UserEntity, transaksiId: String, approve: Boolean): KasTransaksiEntity {
     val role = UserRole.fromKey(actor.role)
     if (role != UserRole.SUPER_ADMIN && role != UserRole.KETUA_RT) {
       throw IllegalStateException("Persetujuan kas hanya dapat dilakukan Ketua RT atau Super Admin.")
@@ -872,14 +876,14 @@ class SmartRtRepository(
       throw IllegalStateException("Transaksi ini sudah pernah diperiksa.")
     }
     val nextStatus = if (approve) "Disetujui" else "Ditolak"
-    dao.upsertKas(
-      tx.copy(
-        status = nextStatus,
-        diperiksaOleh = actor.nama,
-        diperiksaPada = SecurityUtils.todayIso(),
-      ),
+    val updated = tx.copy(
+      status = nextStatus,
+      diperiksaOleh = actor.nama,
+      diperiksaPada = SecurityUtils.todayIso(),
     )
+    dao.upsertKas(updated)
     logActivity(actor, "$nextStatus Transaksi Kas", "TransaksiID: $transaksiId (${SecurityUtils.formatRupiah(tx.nominal)})")
+    return updated
   }
 
   suspend fun deleteKas(actor: UserEntity, transaksiId: String) {

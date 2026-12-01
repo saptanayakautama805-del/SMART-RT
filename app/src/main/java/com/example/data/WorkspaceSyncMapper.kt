@@ -162,6 +162,17 @@ object WorkspaceSyncMapper {
         )
       }
 
+    val logs = dao.getLogsSnapshot().map { l ->
+      mapOf<String, Any?>(
+        "logId" to l.logId,
+        "userId" to l.userId,
+        "aktivitas" to l.aktivitas,
+        "keterangan" to l.keterangan,
+        "tanggal" to l.tanggal,
+        "createdAtMillis" to l.createdAtMillis,
+      )
+    }
+
     return mapOf(
       "warga" to warga,
       "kas_all" to kasAll,
@@ -170,6 +181,7 @@ object WorkspaceSyncMapper {
       "complaints" to complaints,
       "votes" to votes,
       "members_auth" to membersAuth,
+      "logs" to logs,
     )
   }
 
@@ -393,6 +405,23 @@ object WorkspaceSyncMapper {
           }
         }
       }
+      "logs" -> {
+        val list = bundle.items.mapNotNull { row ->
+          val id = str(row, "logId")
+          if (id.isBlank()) null
+          else LogAktivitasEntity(
+            logId = id,
+            userId = str(row, "userId"),
+            aktivitas = str(row, "aktivitas"),
+            keterangan = str(row, "keterangan"),
+            tanggal = str(row, "tanggal"),
+            createdAtMillis = numLong(row, "createdAtMillis", System.currentTimeMillis()),
+          )
+        }
+        if (list.isNotEmpty()) {
+          dao.upsertLogs(list)
+        }
+      }
     }
   }
 
@@ -491,6 +520,110 @@ object WorkspaceSyncMapper {
           dao.upsertWarga(existing.copy(noHp = noHp, alamat = alamat))
         }
         true
+      }
+      else -> false
+    }
+  }
+
+  suspend fun applyCitizenRequestResolution(dao: SmartRtDao, req: CitizenRequestRemote): Boolean {
+    val resolvedStatus = req.recordStatus.trim()
+    val resolvedNote = req.staffNote.trim()
+    if (resolvedStatus.isBlank() && resolvedNote.isBlank()) return false
+    val p = req.payload
+    return when (req.requestType) {
+      "surat" -> {
+        val id = str(p, "pengajuanId", req.recordId)
+        if (id.isBlank()) return false
+        val existing = dao.findPengajuanSuratById(id)
+        val next = if (existing != null) {
+          existing.copy(
+            status = resolvedStatus.ifBlank { existing.status },
+            catatanPengurus = resolvedNote.ifBlank { existing.catatanPengurus },
+          )
+        } else {
+          PengajuanSuratEntity(
+            pengajuanId = id,
+            wargaId = str(p, "wargaId"),
+            jenisSurat = str(p, "jenisSurat"),
+            keperluan = str(p, "keperluan"),
+            status = resolvedStatus.ifBlank { "Diproses" },
+            catatanPengurus = resolvedNote.ifBlank { str(p, "catatanPengurus") },
+            tanggalPengajuan = str(p, "tanggalPengajuan", SecurityUtils.todayIso()),
+          )
+        }
+        if (next != existing) {
+          dao.upsertPengajuanSurat(next)
+          true
+        } else false
+      }
+      "pengaduan" -> {
+        val id = str(p, "aduanId", req.recordId)
+        if (id.isBlank()) return false
+        val existing = dao.findPengaduanById(id)
+        val next = if (existing != null) {
+          existing.copy(
+            status = resolvedStatus.ifBlank { existing.status },
+            tanggapan = resolvedNote.ifBlank { existing.tanggapan },
+          )
+        } else {
+          PengaduanEntity(
+            aduanId = id,
+            wargaId = str(p, "wargaId"),
+            judul = str(p, "judul"),
+            isi = str(p, "isi"),
+            tanggal = str(p, "tanggal", SecurityUtils.todayIso()),
+            status = resolvedStatus.ifBlank { "Diproses" },
+            tanggapan = resolvedNote,
+          )
+        }
+        if (next != existing) {
+          dao.upsertPengaduan(next)
+          true
+        } else false
+      }
+      "sos" -> {
+        val id = str(p, "sosId", req.recordId)
+        if (id.isBlank()) return false
+        val existing = dao.findSosById(id)
+        val next = if (existing != null) {
+          existing.copy(status = resolvedStatus.ifBlank { existing.status })
+        } else {
+          SosLaporanEntity(
+            sosId = id,
+            wargaId = str(p, "wargaId"),
+            nama = str(p, "nama"),
+            noHp = str(p, "noHp"),
+            lokasi = str(p, "lokasi"),
+            keterangan = str(p, "keterangan"),
+            tanggal = str(p, "tanggal", SecurityUtils.todayIso()),
+            status = resolvedStatus.ifBlank { "Diproses" },
+          )
+        }
+        if (next != existing) {
+          dao.upsertSos(next)
+          true
+        } else false
+      }
+      "lingkungan" -> {
+        val id = str(p, "laporanId", req.recordId)
+        if (id.isBlank()) return false
+        val existing = dao.findLingkunganById(id)
+        val next = if (existing != null) {
+          existing.copy(status = resolvedStatus.ifBlank { existing.status })
+        } else {
+          LingkunganEntity(
+            laporanId = id,
+            wargaId = str(p, "wargaId"),
+            jenisLaporan = str(p, "jenisLaporan"),
+            keterangan = str(p, "keterangan"),
+            tanggal = str(p, "tanggal", SecurityUtils.todayIso()),
+            status = resolvedStatus.ifBlank { "Diproses" },
+          )
+        }
+        if (next != existing) {
+          dao.upsertLingkungan(next)
+          true
+        } else false
       }
       else -> false
     }
