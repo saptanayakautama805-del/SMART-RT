@@ -21,6 +21,7 @@ import com.example.data.KasSnapshotUiState
 import com.example.data.KasTransaksiEntity
 import com.example.data.KegiatanEntity
 import com.example.data.LingkunganEntity
+import com.example.data.LocalDataBackupManager
 import com.example.data.LogAktivitasEntity
 import com.example.data.NavigationOptions
 import com.example.data.PengaduanEntity
@@ -1713,5 +1714,43 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
       repository.logActivity(actor, "Ekspor Arsip Kas RT (PDF)", "${kasList.value.size} transaksi kas")
     }
     return KasExportManager.defaultFileName("pdf") to bytes
+  }
+
+  suspend fun buildLocalJsonBackup(): Pair<String, ByteArray> {
+    val actor = _currentUser.value
+      ?: throw IllegalStateException("Sesi pengguna tidak ditemukan.")
+    if (UserRole.fromKey(actor.role) != UserRole.SUPER_ADMIN) {
+      throw IllegalStateException("Cadangan data lokal hanya diizinkan untuk Super Admin.")
+    }
+    val snapshot = repository.buildWorkspaceSnapshot()
+    val bytes = LocalDataBackupManager.encodeToJsonBytes(snapshot)
+    repository.logActivity(
+      actor,
+      "Cadangkan Data Lokal (JSON)",
+      "${snapshot.warga.size} warga · ${snapshot.kas.size} transaksi kas",
+    )
+    return LocalDataBackupManager.defaultFileName() to bytes
+  }
+
+  fun restoreLocalJsonBackup(bytes: ByteArray) {
+    val actor = _currentUser.value ?: return
+    if (UserRole.fromKey(actor.role) != UserRole.SUPER_ADMIN) {
+      reportFeedback("Pemulihan cadangan hanya diizinkan untuk Super Admin.", isError = true)
+      return
+    }
+    viewModelScope.launch {
+      try {
+        val snapshot = LocalDataBackupManager.decodeFromJsonBytes(bytes)
+        repository.applyRestoredWorkspace(actor, snapshot)
+        triggerWorkspacePublish()
+        reportFeedback(
+          "Cadangan dipulihkan (${snapshot.warga.size} warga, ${snapshot.kas.size} transaksi kas) tanpa menghapus data.",
+        )
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        reportFeedback(e.message ?: "Gagal membaca file cadangan JSON.", isError = true)
+      }
+    }
   }
 }

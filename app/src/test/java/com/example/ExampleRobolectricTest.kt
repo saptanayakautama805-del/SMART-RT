@@ -7,6 +7,7 @@ import com.example.data.AppUpdateChecker
 import com.example.data.BrandingConfig
 import com.example.data.KasExportManager
 import com.example.data.KasTransaksiEntity
+import com.example.data.LocalDataBackupManager
 import com.example.data.RegionInfo
 import com.example.data.RolePermissions
 import com.example.data.RtModule
@@ -341,6 +342,77 @@ class ExampleRobolectricTest {
       currentVersionName = "1.0.5",
     )
     assertEquals("1.2.0", semverUpdate?.latestVersionName)
+
+    val multiAssetRelease = """
+      {
+        "name": "SMART RT 32 v1.0.18 (Build 118)",
+        "body": "Version: 1.0.18\nBuild: 118",
+        "html_url": "https://github.com/rt32/smart-rt/releases/tag/latest-apk",
+        "assets": [
+          {
+            "name": "SMART-RT-32.apk",
+            "browser_download_url": "https://github.com/rt32/smart-rt/releases/download/latest-apk/SMART-RT-32.apk"
+          },
+          {
+            "name": "SMART-RT-32-v1.0.18-b118.apk",
+            "browser_download_url": "https://github.com/rt32/smart-rt/releases/download/latest-apk/SMART-RT-32-v1.0.18-b118.apk"
+          }
+        ]
+      }
+    """.trimIndent()
+    val preferredVersioned = AppUpdateChecker.parseReleaseJson(
+      jsonText = multiAssetRelease,
+      repoSlug = "rt32/smart-rt",
+      currentVersionCode = 115,
+    )
+    assertEquals(
+      "https://github.com/rt32/smart-rt/releases/download/latest-apk/SMART-RT-32-v1.0.18-b118.apk",
+      preferredVersioned?.downloadUrl,
+    )
+  }
+
+  @Test
+  fun `local json backup round trip preserves all citizen and kas data without loss`() = runBlocking {
+    val superAdmin = repo.loginByUsername("superadmin", "AurumAdmin#32")
+    repo.saveWarga(
+      actor = superAdmin,
+      item = WargaEntity("", "Surya Pratama", "081234567890", "Jl. Mawar No. 9", "Blok D-02", "Tetap", "2026-11-30"),
+      isNew = true,
+    )
+    repo.saveKas(
+      actor = superAdmin,
+      item = KasTransaksiEntity(
+        transaksiId = "",
+        tanggal = "2026-11-30",
+        jenis = "Masuk",
+        kategori = "Iuran Warga",
+        keterangan = "Iuran Blok D",
+        keteranganPublik = "Iuran Blok D",
+        nominal = 350_000L,
+        petugas = "Super Admin",
+        status = "Menunggu",
+      ),
+      isNew = true,
+    )
+
+    val originalSnapshot = repo.buildWorkspaceSnapshot()
+    val jsonBytes = LocalDataBackupManager.encodeToJsonBytes(originalSnapshot)
+    val decoded = LocalDataBackupManager.decodeFromJsonBytes(jsonBytes)
+
+    assertEquals(originalSnapshot.warga.size, decoded.warga.size)
+    assertEquals(originalSnapshot.kas.size, decoded.kas.size)
+    assertTrue(decoded.warga.any { it.nama == "Surya Pratama" })
+    assertTrue(decoded.kas.any { it.keteranganPublik == "Iuran Blok D" && it.nominal == 350_000L })
+
+    // Simulate clean Room DB after reinstall and verify restore restores all records
+    db.dao().clearWarga()
+    db.dao().clearKas()
+    assertTrue(db.dao().getWargaSnapshot().isEmpty())
+
+    repo.applyRestoredWorkspace(superAdmin, decoded)
+    assertEquals(originalSnapshot.warga.size, db.dao().getWargaSnapshot().size)
+    assertEquals(originalSnapshot.kas.size, db.dao().getKasSnapshot().size)
+    assertTrue(db.dao().getWargaSnapshot().any { it.nama == "Surya Pratama" })
   }
 
   @Test

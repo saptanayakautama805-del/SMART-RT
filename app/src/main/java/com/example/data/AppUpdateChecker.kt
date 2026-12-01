@@ -99,7 +99,9 @@ object AppUpdateChecker {
     val remoteVersionCode = parsedBuildCode ?: (currentVersionCode + 1)
     val remoteVersionName = parsedVersionName ?: "1.0.$remoteVersionCode"
 
-    var apkDownloadUrl = ""
+    var fallbackApkUrl = ""
+    var versionedApkUrl = ""
+    val buildMarker = "-b$remoteVersionCode"
     val assets = root.optJSONArray("assets")
     if (assets != null) {
       for (i in 0 until assets.length()) {
@@ -107,11 +109,22 @@ object AppUpdateChecker {
         val assetName = asset.optString("name", "")
         val browserUrl = asset.optString("browser_download_url", "")
         if (assetName.endsWith(".apk", ignoreCase = true) && browserUrl.isNotBlank()) {
-          apkDownloadUrl = browserUrl
-          break
+          if (assetName.contains(buildMarker, ignoreCase = true) ||
+            assetName.contains("v$remoteVersionName", ignoreCase = true)
+          ) {
+            versionedApkUrl = browserUrl
+            break
+          }
+          if (!assetName.equals("SMART-RT-32.apk", ignoreCase = true) && versionedApkUrl.isBlank()) {
+            versionedApkUrl = browserUrl
+          }
+          if (fallbackApkUrl.isBlank()) {
+            fallbackApkUrl = browserUrl
+          }
         }
       }
     }
+    val apkDownloadUrl = versionedApkUrl.ifBlank { fallbackApkUrl }
 
     return AppUpdateInfo(
       latestVersionCode = remoteVersionCode,
@@ -132,9 +145,12 @@ object AppUpdateChecker {
     return try {
       conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
         requestMethod = "GET"
+        useCaches = false
         connectTimeout = 8_000
         readTimeout = 8_000
         setRequestProperty("Accept", "application/vnd.github+json")
+        setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate")
+        setRequestProperty("Pragma", "no-cache")
         setRequestProperty("User-Agent", "SMART-RT-Android/${BuildConfig.VERSION_NAME}")
       }
       val code = conn.responseCode

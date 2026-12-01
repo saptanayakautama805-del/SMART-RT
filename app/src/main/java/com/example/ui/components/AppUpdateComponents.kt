@@ -88,7 +88,7 @@ fun AppUpdateBannerCard(
           fontWeight = FontWeight.Bold,
         )
         Text(
-          text = "Versi terpasang saat ini: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}). Unduh & instal APK terbaru langsung dari browser.",
+          text = "Versi terpasang saat ini: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}). Instalasi menimpa aplikasi langsung tanpa menghapus data.",
           style = MaterialTheme.typography.bodySmall,
           color = WarmMuted,
         )
@@ -133,6 +133,8 @@ fun AppUpdateSettingsCard(
   onSaveRepo: (String) -> Unit,
   onCheckNow: () -> Unit,
   onDownloadUpdate: (AppUpdateInfo) -> Unit,
+  onBackupData: (() -> Unit)? = null,
+  onRestoreData: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   var repoInput by remember(configuredRepo) { mutableStateOf(configuredRepo) }
@@ -248,6 +250,35 @@ fun AppUpdateSettingsCard(
         onClick = { onDownloadUpdate(availableUpdate) },
         modifier = Modifier.fillMaxWidth(),
       )
+    }
+
+    if (onBackupData != null && onRestoreData != null) {
+      Spacer(modifier = Modifier.height(12.dp))
+      Text(
+        text = "Pembaruan dengan tanda tangan sama otomatis menimpa aplikasi tanpa menghapus data. Simpan cadangan lokal sebelum beralih APK jika perangkat meminta uninstall.",
+        style = MaterialTheme.typography.bodySmall,
+        color = WarmMuted,
+      )
+      Spacer(modifier = Modifier.height(8.dp))
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        AurumOutlinedButton(
+          text = "Cadangkan (.json)",
+          onClick = onBackupData,
+          modifier = Modifier
+            .weight(1f)
+            .testTag("backup_local_json_button"),
+        )
+        AurumOutlinedButton(
+          text = "Pulihkan (.json)",
+          onClick = onRestoreData,
+          modifier = Modifier
+            .weight(1f)
+            .testTag("restore_local_json_button"),
+        )
+      }
     }
   }
 }

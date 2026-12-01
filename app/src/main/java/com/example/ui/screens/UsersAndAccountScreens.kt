@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -40,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.data.AppUpdateInfo
 import com.example.data.BrandingConfig
+import com.example.data.LocalDataBackupManager
 import com.example.data.RegionInfo
 import com.example.data.SmartRtNotificationHelper
 import com.example.data.UserEntity
@@ -59,6 +63,9 @@ import com.example.data.UserRole
 import com.example.data.WargaEntity
 import com.example.data.WorkspaceMemberRemote
 import com.example.ui.components.AppUpdateSettingsCard
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.ui.components.AurumCard
 import com.example.ui.components.AurumGoldButton
 import com.example.ui.components.AurumOutlinedButton
@@ -111,6 +118,9 @@ fun UsersAndSettingsScreen(
   onSaveGithubRepo: (String) -> Unit,
   onCheckForUpdate: () -> Unit,
   onDownloadUpdate: (AppUpdateInfo) -> Unit,
+  onBuildLocalJsonBackup: suspend () -> Pair<String, ByteArray>,
+  onRestoreLocalJsonBackup: (ByteArray) -> Unit,
+  onBackupFeedback: (String, Boolean) -> Unit,
   onTogglePushNotif: (Boolean) -> Unit,
   onRequestNotifPermission: () -> Unit,
   onTestBackgroundNotification: () -> Unit,
@@ -123,6 +133,49 @@ fun UsersAndSettingsScreen(
   BackHandler(onBack = onBack)
 
   val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  var pendingBackupBytes by remember { mutableStateOf<ByteArray?>(null) }
+
+  val createBackupLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("application/json"),
+  ) { uri ->
+    val bytes = pendingBackupBytes
+    pendingBackupBytes = null
+    if (uri == null || bytes == null) return@rememberLauncherForActivityResult
+    scope.launch {
+      runCatching {
+        withContext(Dispatchers.IO) {
+          context.contentResolver.openOutputStream(uri)?.use { out ->
+            out.write(bytes)
+            out.flush()
+          } ?: error("Gagal membuka lokasi penyimpanan.")
+        }
+      }.onSuccess {
+        onBackupFeedback("Cadangan data lokal (.json) berhasil disimpan.", false)
+      }.onFailure { err ->
+        onBackupFeedback(err.localizedMessage ?: "Gagal menyimpan cadangan data.", true)
+      }
+    }
+  }
+
+  val openBackupLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri == null) return@rememberLauncherForActivityResult
+    scope.launch {
+      runCatching {
+        withContext(Dispatchers.IO) {
+          context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: error("Gagal membaca file cadangan.")
+        }
+      }.onSuccess { bytes ->
+        onRestoreLocalJsonBackup(bytes)
+      }.onFailure { err ->
+        onBackupFeedback(err.localizedMessage ?: "Gagal membuka file cadangan.", true)
+      }
+    }
+  }
+
   var showUserDialog by remember { mutableStateOf(false) }
   var editingUser by remember { mutableStateOf<UserEntity?>(null) }
 
@@ -488,6 +541,21 @@ fun UsersAndSettingsScreen(
       onSaveRepo = onSaveGithubRepo,
       onCheckNow = onCheckForUpdate,
       onDownloadUpdate = onDownloadUpdate,
+      onBackupData = {
+        scope.launch {
+          runCatching { onBuildLocalJsonBackup() }
+            .onSuccess { (fileName, bytes) ->
+              pendingBackupBytes = bytes
+              createBackupLauncher.launch(fileName.ifBlank { LocalDataBackupManager.defaultFileName() })
+            }
+            .onFailure { err ->
+              onBackupFeedback(err.localizedMessage ?: "Gagal membuat cadangan data.", true)
+            }
+        }
+      },
+      onRestoreData = {
+        openBackupLauncher.launch(arrayOf("application/json", "text/plain"))
+      },
     )
 
     // Cloud Firestore Real-Time Shared RT Workspace & Backup
