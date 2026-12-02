@@ -10,6 +10,7 @@ import com.example.data.AppUpdateInfo
 import com.example.data.AuthCancelledException
 import com.example.data.AuthSessionManager
 import com.example.data.BrandingConfig
+import com.example.data.CitizenRequestRemote
 import com.example.data.DashboardStats
 import com.example.data.FirebaseAdminSyncRepository
 import com.example.data.FirebaseAuthHelper
@@ -92,6 +93,10 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   private var firestoreSyncJob: Job? = null
   private val liveSyncJobs = mutableListOf<Job>()
   private val hasStaffKasSynced = MutableStateFlow(false)
+  private val myPendingCitizenRequests = MutableStateFlow<List<CitizenRequestRemote>>(emptyList())
+  private var activeListenerUid: String? = null
+  private var activeListenerOwnerId: String? = null
+  private var activeListenerIsStaff: Boolean? = null
   private var pendingTargetModule: RtModule? = null
 
   private val _isSeedReady = MutableStateFlow(false)
@@ -218,30 +223,33 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
 
   val wargaList: StateFlow<List<WargaEntity>> = combine(
     _currentUser,
+    navigationOptions,
     repository.observeWarga(),
-  ) { user, list ->
+  ) { user, navOpts, list ->
     if (user == null) emptyList()
-    else if (UserRole.fromKey(user.role) == UserRole.WARGA) {
+    else if (navOpts.effectiveRole == UserRole.WARGA) {
       list.filter { it.wargaId == user.wargaId }
     } else list
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   val suratList: StateFlow<List<PengajuanSuratEntity>> = combine(
     _currentUser,
+    navigationOptions,
     repository.observePengajuanSurat(),
-  ) { user, list ->
+  ) { user, navOpts, list ->
     if (user == null) emptyList()
-    else if (UserRole.fromKey(user.role) == UserRole.WARGA) {
+    else if (navOpts.effectiveRole == UserRole.WARGA) {
       list.filter { it.wargaId == user.wargaId }
     } else list
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   val kasList: StateFlow<List<KasTransaksiEntity>> = combine(
     _currentUser,
+    navigationOptions,
     repository.observeKas(),
-  ) { user, list ->
+  ) { user, navOpts, list ->
     if (user == null) emptyList()
-    else if (UserRole.fromKey(user.role) == UserRole.WARGA) {
+    else if (navOpts.effectiveRole == UserRole.WARGA) {
       list.filter {
         it.status.equals("Disetujui", ignoreCase = true) ||
           it.status.equals("Approved", ignoreCase = true)
@@ -251,71 +259,78 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
 
   val sosList: StateFlow<List<SosLaporanEntity>> = combine(
     _currentUser,
+    navigationOptions,
     repository.observeSos(),
-  ) { user, list ->
+  ) { user, navOpts, list ->
     if (user == null) emptyList()
-    else if (UserRole.fromKey(user.role) == UserRole.WARGA) {
+    else if (navOpts.effectiveRole == UserRole.WARGA) {
       list.filter { it.wargaId == user.wargaId }
     } else list
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   val lingkunganList: StateFlow<List<LingkunganEntity>> = combine(
     _currentUser,
+    navigationOptions,
     repository.observeLingkungan(),
-  ) { user, list ->
+  ) { user, navOpts, list ->
     if (user == null) emptyList()
-    else if (UserRole.fromKey(user.role) == UserRole.WARGA) {
+    else if (navOpts.effectiveRole == UserRole.WARGA) {
       list.filter { it.wargaId == user.wargaId }
     } else list
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   val pengaduanList: StateFlow<List<PengaduanEntity>> = combine(
     _currentUser,
+    navigationOptions,
     repository.observePengaduan(),
-  ) { user, list ->
+  ) { user, navOpts, list ->
     if (user == null) emptyList()
-    else if (UserRole.fromKey(user.role) == UserRole.WARGA) {
+    else if (navOpts.effectiveRole == UserRole.WARGA) {
       list.filter { it.wargaId == user.wargaId }
     } else list
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   val pengumumanList: StateFlow<List<PengumumanEntity>> = combine(
     _currentUser,
+    navigationOptions,
     repository.observePengumuman(),
-  ) { user, list ->
+  ) { user, navOpts, list ->
     if (user == null) emptyList()
-    else if (UserRole.fromKey(user.role) == UserRole.WARGA) {
+    else if (navOpts.effectiveRole == UserRole.WARGA) {
       list.filter { it.status.lowercase() in setOf("terbit", "aktif", "published") }
     } else list
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   val kegiatanList: StateFlow<List<KegiatanEntity>> = combine(
     _currentUser,
+    navigationOptions,
     repository.observeKegiatan(),
-  ) { user, list ->
+  ) { user, navOpts, list ->
     if (user == null) emptyList()
-    else if (UserRole.fromKey(user.role) == UserRole.WARGA) {
+    else if (navOpts.effectiveRole == UserRole.WARGA) {
       list.filter { it.status.lowercase() !in setOf("draft", "batal", "ditolak", "nonaktif") }
     } else list
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   val umkmList: StateFlow<List<UmkmEntity>> = combine(
     _currentUser,
+    navigationOptions,
     repository.observeUmkm(),
-  ) { user, list ->
+  ) { user, navOpts, list ->
     if (user == null) emptyList()
-    else if (UserRole.fromKey(user.role) == UserRole.WARGA) {
+    else if (navOpts.effectiveRole == UserRole.WARGA) {
       list.filter { it.status.lowercase() !in setOf("draft", "batal", "ditolak", "nonaktif") }
     } else list
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   val pollPresentations: StateFlow<List<PollPresentation>> = combine(
     _currentUser,
+    navigationOptions,
     repository.observePolling(),
     repository.observeVotes(),
-  ) { user, polls, votes ->
+  ) { user, navOpts, polls, votes ->
     if (user == null) return@combine emptyList()
-    val role = UserRole.fromKey(user.role)
+    val role = navOpts.effectiveRole
     val today = SecurityUtils.todayIso()
     polls.filter { poll ->
       role != UserRole.WARGA ||
@@ -355,11 +370,12 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
 
   val logsList: StateFlow<List<LogAktivitasEntity>> = combine(
     _currentUser,
+    navigationOptions,
     repository.observeLogs(),
-  ) { user, logs ->
+  ) { user, navOpts, logs ->
     if (user == null) emptyList()
     else {
-      val role = UserRole.fromKey(user.role)
+      val role = navOpts.effectiveRole
       if (!RolePermissions.hasPermission(role, "laporan.read")) emptyList()
       else if (role == UserRole.SUPER_ADMIN) logs
       else logs.map { it.copy(keterangan = "") }
@@ -368,14 +384,16 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
 
   val usersList: StateFlow<List<UserEntity>> = combine(
     _currentUser,
+    navigationOptions,
     repository.observeUsers(),
-  ) { user, users ->
-    if (user != null && UserRole.fromKey(user.role) == UserRole.SUPER_ADMIN) users
+  ) { user, navOpts, users ->
+    if (user != null && navOpts.effectiveRole == UserRole.SUPER_ADMIN) users
     else emptyList()
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   val alerts: StateFlow<List<RtAlertItem>> = combine(
     _currentUser,
+    navigationOptions,
     kasList,
     sosList,
     suratList,
@@ -383,18 +401,19 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
     pengumumanList,
   ) { args ->
     val user = args[0] as? UserEntity ?: return@combine emptyList()
+    val navOpts = args[1] as NavigationOptions
     @Suppress("UNCHECKED_CAST")
-    val kas = args[1] as List<KasTransaksiEntity>
+    val kas = args[2] as List<KasTransaksiEntity>
     @Suppress("UNCHECKED_CAST")
-    val sos = args[2] as List<SosLaporanEntity>
+    val sos = args[3] as List<SosLaporanEntity>
     @Suppress("UNCHECKED_CAST")
-    val surat = args[3] as List<PengajuanSuratEntity>
+    val surat = args[4] as List<PengajuanSuratEntity>
     @Suppress("UNCHECKED_CAST")
-    val aduan = args[4] as List<PengaduanEntity>
+    val aduan = args[5] as List<PengaduanEntity>
     @Suppress("UNCHECKED_CAST")
-    val pengumuman = args[5] as List<PengumumanEntity>
+    val pengumuman = args[6] as List<PengumumanEntity>
 
-    val role = UserRole.fromKey(user.role)
+    val role = navOpts.effectiveRole
     val items = mutableListOf<RtAlertItem>()
 
     val activeSos = sos.filter { it.status.lowercase() in setOf("menunggu", "pending", "diproses") }
@@ -487,6 +506,33 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
 
       _isSeedReady.value = true
 
+      // Keep active session profile, role, and status synced with Cloud Live Sync updates
+      viewModelScope.launch {
+        repository.observeUsers().collect { users ->
+          val active = _currentUser.value ?: return@collect
+          val latest = users.firstOrNull { it.userId == active.userId } ?: return@collect
+          if (!latest.status.equals("aktif", ignoreCase = true)) {
+            AuthSessionManager.clearSession(ctx)
+            _currentUser.value = null
+            _destination.value = AppDestination.Dashboard
+            _loginError.value = "Akun Anda dinonaktifkan oleh Super Admin."
+            return@collect
+          }
+          val merged = latest.copy(
+            terakhirLogin = latest.terakhirLogin.ifBlank { active.terakhirLogin },
+          )
+          if (merged != active) {
+            val identityChanged = merged.nama != active.nama ||
+              merged.username != active.username ||
+              merged.role != active.role
+            _currentUser.value = merged
+            if (identityChanged) {
+              syncCurrentMemberDisplayName(merged)
+            }
+          }
+        }
+      }
+
       if (FirebaseApp.getApps(ctx).isNotEmpty()) {
         val fbUser = FirebaseAuthHelper.currentFirebaseUser()
           ?: FirebaseAuthHelper.attemptAutoSignIn(ctx).getOrNull()
@@ -571,10 +617,29 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
+  private fun formatMemberDisplayName(user: UserEntity?): String? {
+    val u = user ?: return null
+    val roleLabel = UserRole.fromKey(u.role).label
+    return "${u.nama} · $roleLabel".trim().take(100)
+  }
+
+  private fun syncCurrentMemberDisplayName(user: UserEntity?) {
+    val uid = _firebaseAuthUid.value ?: return
+    val syncRepo = firebaseSyncRepository ?: return
+    val formatted = formatMemberDisplayName(user) ?: return
+    viewModelScope.launch {
+      syncRepo.syncWorkspaceMemberDisplayName(uid = uid, displayName = formatted)
+    }
+  }
+
   private fun cancelLiveSyncJobs() {
     liveSyncJobs.forEach { it.cancel() }
     liveSyncJobs.clear()
     hasStaffKasSynced.value = false
+    myPendingCitizenRequests.value = emptyList()
+    activeListenerUid = null
+    activeListenerOwnerId = null
+    activeListenerIsStaff = null
   }
 
   fun connectLiveWorkspace(activityContext: Context) {
@@ -611,7 +676,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
     silent: Boolean,
   ) {
     val syncRepo = firebaseSyncRepository ?: return
-    val displayName = _currentUser.value?.nama
+    val displayName = formatMemberDisplayName(_currentUser.value)
       ?: fbUser.displayName
       ?: fbUser.email
       ?: "Warga RT 32"
@@ -661,11 +726,38 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
         val resolvedRoleKey = verifiedRole?.role?.key ?: status.memberRole
         _workspaceRole.value = resolvedRoleKey
         _isLiveSyncActive.value = true
+        val localRole = UserRole.fromKey(_currentUser.value?.role)
+        val effectiveRole = verifiedRole?.let {
+          RolePermissions.resolveEffectiveRole(
+            localUserRole = localRole,
+            firestoreRole = it.role,
+            firestoreStatus = it.status,
+          )
+        } ?: UserRole.fromKey(resolvedRoleKey)
         val roleLabel = UserRole.fromKey(resolvedRoleKey).label
-        _workspaceStatus.value = "Live Sync RT Aktif · Peran Cloud: $roleLabel"
+        _workspaceStatus.value = if (localRole != UserRole.WARGA && effectiveRole == UserRole.WARGA) {
+          "Live Sync RT Aktif (Peran Cloud: Warga) · Minta Super Admin memilih peran ${localRole.label} di Kelola Akun -> Perangkat Google Terhubung."
+        } else {
+          "Live Sync RT Aktif · Peran Cloud: $roleLabel"
+        }
 
-        if (status.justCreated && status.ownerId == fbUser.uid && createIfAdmin) {
-          publishWorkspaceChangesInternal()
+        if (status.ownerId == fbUser.uid && createIfAdmin) {
+          if (status.justCreated) {
+            publishWorkspaceChangesInternal()
+          } else {
+            val requiredNewSections = listOf("demografi", "service", "security", "complaints", "votes", "accounts")
+            val existingSections = syncRepo.fetchLiveSectionsOnce(requiredNewSections)
+              .getOrDefault(emptyList())
+              .map { it.sectionId }
+              .toSet()
+            val missingSections = requiredNewSections.filter { it !in existingSections }.toSet()
+            if (missingSections.isNotEmpty()) {
+              publishWorkspaceChangesInternal(
+                onlyLiveSections = missingSections,
+                onlyStaffBundles = emptySet(),
+              )
+            }
+          }
         }
         startLiveWorkspaceListeners(
           uid = fbUser.uid,
@@ -699,6 +791,14 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
       firestoreRole = roleResult.role,
       firestoreStatus = roleResult.status,
     )
+    if (_isLiveSyncActive.value) {
+      val roleLabel = roleResult.role.label
+      _workspaceStatus.value = if (localRole != UserRole.WARGA && effectiveRole == UserRole.WARGA) {
+        "Live Sync RT Aktif (Peran Cloud: Warga) · Minta Super Admin memilih peran ${localRole.label} di Kelola Akun -> Perangkat Google Terhubung."
+      } else {
+        "Live Sync RT Aktif · Peran Cloud: $roleLabel"
+      }
+    }
     val options = RolePermissions.navigationOptionsFor(effectiveRole)
     when (val currentDest = _destination.value) {
       AppDestination.UsersAndSettings -> {
@@ -723,6 +823,13 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
     val syncRepo = firebaseSyncRepository ?: return
     cancelLiveSyncJobs()
 
+    val isStaffOrOwner = ownerId == uid || memberRole in setOf(
+      "super_admin", "ketua_rt", "sekretaris", "bendahara", "pengurus",
+    )
+    activeListenerUid = uid
+    activeListenerOwnerId = ownerId
+    activeListenerIsStaff = isStaffOrOwner
+
     liveSyncJobs += viewModelScope.launch {
       syncRepo.observeUserRoleFromFirestore(uid)
         .catch { err ->
@@ -730,12 +837,18 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
         }
         .collect { roleResult ->
           applyResolvedFirestoreRole(roleResult)
+          val nextIsStaff = ownerId == uid || roleResult.role.key in setOf(
+            "super_admin", "ketua_rt", "sekretaris", "bendahara", "pengurus",
+          )
+          if (activeListenerUid == uid && activeListenerOwnerId == ownerId && activeListenerIsStaff != nextIsStaff) {
+            startLiveWorkspaceListeners(
+              uid = uid,
+              ownerId = ownerId,
+              memberRole = roleResult.role.key,
+            )
+          }
         }
     }
-
-    val isStaffOrOwner = ownerId == uid || memberRole in setOf(
-      "super_admin", "ketua_rt", "sekretaris", "bendahara", "pengurus",
-    )
 
     val kasRepo = kasRtFirestoreRepository
     if (kasRepo != null) {
@@ -768,7 +881,12 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
       }
     }
 
-    val liveSectionIds = listOf("settings", "community", "democracy", "umkm", "lingkungan")
+    val baseLiveSections = listOf("settings", "community", "democracy", "umkm", "lingkungan")
+    val liveSectionIds = if (isStaffOrOwner) {
+      baseLiveSections
+    } else {
+      baseLiveSections + listOf("demografi", "service", "security", "complaints", "votes", "accounts")
+    }
     liveSectionIds.forEach { sectionId ->
       liveSyncJobs += viewModelScope.launch {
         syncRepo.observeLiveSection(sectionId)
@@ -779,6 +897,20 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
           .collect { section ->
             if (section != null) {
               repository.applyLiveWorkspaceSection(section)
+              val matchingRequestType = when (section.sectionId) {
+                "demografi" -> "self_profile"
+                "service" -> "surat"
+                "security" -> "sos"
+                "complaints" -> "pengaduan"
+                "votes" -> "vote"
+                "lingkungan" -> "lingkungan"
+                else -> null
+              }
+              if (!isStaffOrOwner && matchingRequestType != null) {
+                myPendingCitizenRequests.value
+                  .filter { it.requestType == matchingRequestType }
+                  .forEach { req -> repository.reapplyPendingCitizenRequestIfMissing(req) }
+              }
               if (section.sectionId == "settings") {
                 val repoSlug = section.items
                   .firstOrNull { it["kunci"] == "GITHUB_REPO" }
@@ -847,7 +979,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
               }
               if (appliedAny) {
                 publishWorkspaceChangesInternal(
-                  onlyLiveSections = setOf("lingkungan"),
+                  onlyLiveSections = setOf("demografi", "service", "security", "complaints", "votes", "lingkungan"),
                   onlyStaffBundles = setOf("warga", "service", "security", "complaints", "votes", "logs"),
                 )
               }
@@ -862,7 +994,11 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
           if (err is CancellationException) throw err
         }
         .collect { myRequests ->
+          myPendingCitizenRequests.value = myRequests.filter { it.status.equals("pending", ignoreCase = true) }
           myRequests.forEach { req ->
+            if (req.status.equals("pending", ignoreCase = true)) {
+              repository.reapplyPendingCitizenRequestIfMissing(req)
+            }
             if (req.recordStatus.isNotBlank() || req.staffNote.isNotBlank()) {
               repository.applyIncomingCitizenRequestResolution(req)
             }
@@ -1263,6 +1399,16 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
     runAction("Profil & Username Super Admin berhasil diperbarui.") { actor ->
       val updated = repository.updateSuperAdminUsernameAndProfile(actor, newUsername, nama, noHp)
       _currentUser.value = updated
+      val uid = _firebaseAuthUid.value
+      val syncRepo = firebaseSyncRepository
+      if (!uid.isNullOrBlank() && syncRepo != null) {
+        val fbUser = FirebaseAuthHelper.currentFirebaseUser()
+        syncRepo.upsertAdminProfile(uid, fbUser?.email.orEmpty(), updated.nama)
+        formatMemberDisplayName(updated)?.let { formatted ->
+          syncRepo.syncWorkspaceMemberDisplayName(uid = uid, displayName = formatted)
+        }
+      }
+      triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("logs"))
     }
   }
 
@@ -1298,7 +1444,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
           )
         }
       }
-      triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("members_auth", "logs"))
+      triggerWorkspacePublish(onlyLiveSections = setOf("accounts"), onlyStaffBundles = setOf("members_auth", "logs"))
       onDone()
     }
   }
@@ -1420,7 +1566,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
           ),
         )
       } else {
-        triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("warga", "logs"))
+        triggerWorkspacePublish(onlyLiveSections = setOf("demografi"), onlyStaffBundles = setOf("warga", "logs"))
       }
       onDone()
     }
@@ -1429,7 +1575,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   fun deleteWarga(wargaId: String) {
     runAction("Data warga dihapus.") { actor ->
       repository.deleteWarga(actor, wargaId)
-      triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("warga", "logs"))
+      triggerWorkspacePublish(onlyLiveSections = setOf("demografi"), onlyStaffBundles = setOf("warga", "logs"))
     }
   }
 
@@ -1459,7 +1605,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
             staffNote = saved.catatanPengurus,
           )
         }
-        triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("service", "logs"))
+        triggerWorkspacePublish(onlyLiveSections = setOf("service"), onlyStaffBundles = setOf("service", "logs"))
       }
       onDone()
     }
@@ -1468,7 +1614,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   fun deleteSurat(id: String) {
     runAction("Pengajuan surat dihapus.") { actor ->
       repository.deletePengajuanSurat(actor, id)
-      triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("service", "logs"))
+      triggerWorkspacePublish(onlyLiveSections = setOf("service"), onlyStaffBundles = setOf("service", "logs"))
     }
   }
 
@@ -1536,7 +1682,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
             staffNote = "",
           )
         }
-        triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("security", "logs"))
+        triggerWorkspacePublish(onlyLiveSections = setOf("security"), onlyStaffBundles = setOf("security", "logs"))
       }
       onDone()
     }
@@ -1545,7 +1691,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   fun deleteSos(id: String) {
     runAction("Laporan SOS dihapus.") { actor ->
       repository.deleteSos(actor, id)
-      triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("security", "logs"))
+      triggerWorkspacePublish(onlyLiveSections = setOf("security"), onlyStaffBundles = setOf("security", "logs"))
     }
   }
 
@@ -1612,7 +1758,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
             staffNote = saved.tanggapan,
           )
         }
-        triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("complaints", "logs"))
+        triggerWorkspacePublish(onlyLiveSections = setOf("complaints"), onlyStaffBundles = setOf("complaints", "logs"))
       }
       onDone()
     }
@@ -1621,7 +1767,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   fun deletePengaduan(id: String) {
     runAction("Pengaduan dihapus.") { actor ->
       repository.deletePengaduan(actor, id)
-      triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("complaints", "logs"))
+      triggerWorkspacePublish(onlyLiveSections = setOf("complaints"), onlyStaffBundles = setOf("complaints", "logs"))
     }
   }
 
@@ -1636,7 +1782,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
   fun deletePolling(id: String) {
     runAction("Polling dihapus.") { actor ->
       repository.deletePolling(actor, id)
-      triggerWorkspacePublish(onlyLiveSections = setOf("democracy"), onlyStaffBundles = setOf("votes", "logs"))
+      triggerWorkspacePublish(onlyLiveSections = setOf("democracy", "votes"), onlyStaffBundles = setOf("votes", "logs"))
     }
   }
 
@@ -1656,7 +1802,7 @@ class SmartRtViewModel(application: Application) : AndroidViewModel(application)
           ),
         )
       } else {
-        triggerWorkspacePublish(onlyLiveSections = emptySet(), onlyStaffBundles = setOf("votes", "logs"))
+        triggerWorkspacePublish(onlyLiveSections = setOf("votes"), onlyStaffBundles = setOf("votes", "logs"))
       }
     }
   }

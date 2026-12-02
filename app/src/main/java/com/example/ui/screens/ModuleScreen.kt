@@ -101,6 +101,7 @@ import com.example.ui.theme.WarmMuted
 fun ModuleScreen(
   module: RtModule,
   user: UserEntity,
+  effectiveRole: UserRole = UserRole.fromKey(user.role),
   publicKas: PublicKasSummary,
   wargaList: List<WargaEntity>,
   suratList: List<PengajuanSuratEntity>,
@@ -143,7 +144,7 @@ fun ModuleScreen(
   BackHandler(onBack = onBack)
 
   val context = LocalContext.current
-  val role = UserRole.fromKey(user.role)
+  val role = effectiveRole
   val canCreate = RolePermissions.canCreate(role, module)
   val canEdit = RolePermissions.canEdit(role, module)
   val canDelete = RolePermissions.canDelete(role, module)

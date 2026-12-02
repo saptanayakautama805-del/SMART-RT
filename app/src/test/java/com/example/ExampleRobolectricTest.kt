@@ -549,4 +549,180 @@ class ExampleRobolectricTest {
     assertEquals("Selesai", updatedAduan.status)
     assertEquals("Lampu LED baru telah dipasang", updatedAduan.tanggapan)
   }
+
+  @Test
+  fun `live payloads and applyLiveSection sync demografi service security complaints votes and accounts excluding super admin`() = runBlocking {
+    val superAdmin = repo.loginByUsername("superadmin", "AurumAdmin#32")
+    val payloads = repo.buildLiveWorkspacePayloads()
+
+    // All new live channels are produced by buildLiveWorkspacePayloads
+    assertTrue(payloads.containsKey("demografi"))
+    assertTrue(payloads.containsKey("service"))
+    assertTrue(payloads.containsKey("security"))
+    assertTrue(payloads.containsKey("complaints"))
+    assertTrue(payloads.containsKey("votes"))
+    assertTrue(payloads.containsKey("accounts"))
+
+    // Super Admin account must NEVER be leaked or overwritten via live/accounts
+    val accountRows = payloads["accounts"]!!.first
+    assertTrue(accountRows.none { it["role"] == UserRole.SUPER_ADMIN.key })
+    assertTrue(accountRows.any { it["username"] == "ketuart32" })
+
+    // Simulate editing Ketua RT's name, username, and role from another admin phone via live/accounts
+    val ketuaBefore = repo.loginByUsername("ketuart32", "KetuaRT#32")
+    val editedRows = accountRows.map { row ->
+      if (row["userId"] == ketuaBefore.userId) {
+        row.toMutableMap().apply {
+          this["username"] = "sekretaris.baru"
+          this["nama"] = "Bapak Bambang"
+          this["role"] = UserRole.SEKRETARIS.key
+          this["noHp"] = "081900001122"
+        }
+      } else row
+    }
+    repo.applyLiveWorkspaceSection(
+      com.example.data.LiveWorkspaceSection(
+        sectionId = "accounts",
+        ownerId = "admin-uid",
+        items = editedRows + listOf(
+          mapOf(
+            "userId" to superAdmin.userId,
+            "username" to "rogue",
+            "nama" to "Fake SA",
+            "role" to UserRole.SUPER_ADMIN.key,
+          ),
+        ),
+      ),
+    )
+
+    // Existing Super Admin stays untouched while edited Pengurus updates & preserves terakhirLogin
+    assertEquals("superadmin", db.dao().findUserById(superAdmin.userId)?.username)
+    val syncedPengurus = db.dao().findUserById(ketuaBefore.userId)!!
+    assertEquals("sekretaris.baru", syncedPengurus.username)
+    assertEquals("Bapak Bambang", syncedPengurus.nama)
+    assertEquals(UserRole.SEKRETARIS.key, syncedPengurus.role)
+    assertEquals(ketuaBefore.terakhirLogin, syncedPengurus.terakhirLogin)
+
+    // Login on citizen/pengurus phone immediately works with updated username
+    val loggedIn = repo.loginByUsername("sekretaris.baru", "KetuaRT#32")
+    assertEquals("Bapak Bambang", loggedIn.nama)
+    assertEquals(UserRole.SEKRETARIS.key, loggedIn.role)
+
+    // E-Demografi, E-Service, E-Security, E-Complaint, Votes live sections update citizen Room state
+    repo.applyLiveWorkspaceSection(
+      com.example.data.LiveWorkspaceSection(
+        sectionId = "demografi",
+        ownerId = "admin-uid",
+        items = listOf(
+          mapOf(
+            "wargaId" to "WRG-LIVE-1",
+            "nama" to "Warga Live Baru",
+            "noHp" to "081234000999",
+            "alamat" to "Blok C No. 9",
+            "blok" to "Blok C",
+            "statusKependudukan" to "Tetap",
+            "tanggalInput" to "2026-12-02",
+          ),
+        ),
+      ),
+    )
+    repo.applyLiveWorkspaceSection(
+      com.example.data.LiveWorkspaceSection(
+        sectionId = "service",
+        ownerId = "admin-uid",
+        items = listOf(
+          mapOf(
+            "pengajuanId" to "SRT-LIVE-1",
+            "wargaId" to "WRG-LIVE-1",
+            "jenisSurat" to "Surat Pengantar",
+            "keperluan" to "Urus KTP",
+            "status" to "Disetujui",
+            "catatanPengurus" to "Siap diambil",
+            "tanggalPengajuan" to "2026-12-02",
+          ),
+        ),
+      ),
+    )
+    repo.applyLiveWorkspaceSection(
+      com.example.data.LiveWorkspaceSection(
+        sectionId = "security",
+        ownerId = "admin-uid",
+        items = listOf(
+          mapOf(
+            "sosId" to "SOS-LIVE-1",
+            "wargaId" to "WRG-LIVE-1",
+            "nama" to "Warga Live Baru",
+            "noHp" to "081234000999",
+            "lokasi" to "Pos Ronda",
+            "keterangan" to "Pagar terbuka",
+            "tanggal" to "2026-12-02",
+            "status" to "Diproses",
+          ),
+        ),
+      ),
+    )
+    repo.applyLiveWorkspaceSection(
+      com.example.data.LiveWorkspaceSection(
+        sectionId = "complaints",
+        ownerId = "admin-uid",
+        items = listOf(
+          mapOf(
+            "aduanId" to "ADU-LIVE-1",
+            "wargaId" to "WRG-LIVE-1",
+            "judul" to "Jalan Berlubang",
+            "isi" to "Mohon ditambal",
+            "tanggal" to "2026-12-02",
+            "status" to "Diproses",
+            "tanggapan" to "Segera diperbaiki",
+          ),
+        ),
+      ),
+    )
+    repo.applyLiveWorkspaceSection(
+      com.example.data.LiveWorkspaceSection(
+        sectionId = "votes",
+        ownerId = "admin-uid",
+        items = listOf(
+          mapOf(
+            "voteId" to "VOT-LIVE-1",
+            "pollingId" to "POL-001",
+            "wargaId" to "WRG-LIVE-1",
+            "pilihan" to "Tambah 2 CCTV Gerbang",
+            "tanggal" to "2026-12-02",
+          ),
+        ),
+      ),
+    )
+
+    assertEquals("Warga Live Baru", db.dao().findWargaById("WRG-LIVE-1")?.nama)
+    assertEquals("Disetujui", db.dao().findPengajuanSuratById("SRT-LIVE-1")?.status)
+    assertEquals("Diproses", db.dao().findSosById("SOS-LIVE-1")?.status)
+    assertEquals("Segera diperbaiki", db.dao().findPengaduanById("ADU-LIVE-1")?.tanggapan)
+    assertEquals(1, db.dao().countCitizenVote("POL-001", "WRG-LIVE-1"))
+
+    // Pending citizen request is preserved if not yet reflected in live/service snapshot,
+    // without overwriting records already present & updated by staff.
+    val pendingReq = CitizenRequestRemote(
+      requestId = "REQ-PEND-1",
+      ownerId = "admin-uid",
+      submittedByUid = "warga-uid",
+      requestType = "surat",
+      recordId = "SRT-PEND-99",
+      status = "pending",
+      payload = mapOf(
+        "pengajuanId" to "SRT-PEND-99",
+        "wargaId" to "WRG-LIVE-1",
+        "jenisSurat" to "Surat Domisili",
+        "keperluan" to "Pindah alamat",
+        "tanggalPengajuan" to "2026-12-02",
+      ),
+    )
+    assertTrue(repo.reapplyPendingCitizenRequestIfMissing(pendingReq))
+    assertEquals("Menunggu", db.dao().findPengajuanSuratById("SRT-PEND-99")?.status)
+
+    // Calling reapply when record is already in Room must return false and leave status untouched
+    val alreadyExistsReq = pendingReq.copy(recordId = "SRT-LIVE-1", payload = mapOf("pengajuanId" to "SRT-LIVE-1"))
+    assertTrue(!repo.reapplyPendingCitizenRequestIfMissing(alreadyExistsReq))
+    assertEquals("Disetujui", db.dao().findPengajuanSuratById("SRT-LIVE-1")?.status)
+  }
 }

@@ -855,6 +855,41 @@ class FirebaseAdminSyncRepository(
     }
   }
 
+  suspend fun syncWorkspaceMemberDisplayName(
+    uid: String,
+    displayName: String,
+    workspaceId: String = DEFAULT_WORKSPACE_ID,
+  ): Result<Unit> {
+    if (uid.isBlank()) return Result.success(Unit)
+    val cleanDisplay = displayName.trim().take(100)
+    if (cleanDisplay.isBlank()) return Result.success(Unit)
+    val path = "workspaces/$workspaceId/members/$uid"
+    return try {
+      val docRef = db.collection("workspaces")
+        .document(workspaceId)
+        .collection("members")
+        .document(uid)
+      val snap = docRef.get().await()
+      if (snap.exists() && snap.getString("displayName") != cleanDisplay) {
+        docRef.update(
+          mapOf(
+            "displayName" to cleanDisplay,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          ),
+        ).await()
+      }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      try {
+        handleFirestoreError(e, OperationType.UPDATE, path)
+      } catch (wrapped: Exception) {
+        Result.failure(wrapped)
+      }
+    }
+  }
+
   suspend fun publishLiveSection(
     ownerId: String,
     updatedByUid: String,

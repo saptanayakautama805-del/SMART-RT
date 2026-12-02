@@ -209,7 +209,10 @@ service cloud.firestore {
         && data.keys().hasOnly(['ownerId', 'sectionId', 'updatedByUid', 'updatedByName', 'items', 'meta', 'updatedAt'])
         && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
         && data.sectionId is string && data.sectionId == sectionId
-        && data.sectionId in ['settings', 'kas', 'community', 'democracy', 'umkm', 'lingkungan']
+        && data.sectionId in [
+          'settings', 'kas', 'community', 'democracy', 'umkm', 'lingkungan',
+          'demografi', 'service', 'security', 'complaints', 'votes', 'accounts'
+        ]
         && data.updatedByUid is string && data.updatedByUid == request.auth.uid
         && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 100
         && data.items is list && data.items.size() <= 500

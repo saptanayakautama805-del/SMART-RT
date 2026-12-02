@@ -239,6 +239,8 @@ fun SmartRtApp(viewModel: SmartRtViewModel) {
           AppDestination.Dashboard -> DashboardHomeContent(
             user = activeUser,
             navigationOptions = navigationOptions,
+            firestoreUserRole = firestoreUserRole,
+            isLiveSyncActive = isLiveSyncActive,
             region = region,
             branding = branding,
             stats = dashboardStats,
@@ -255,6 +257,7 @@ fun SmartRtApp(viewModel: SmartRtViewModel) {
           is AppDestination.Module -> ModuleScreen(
             module = dest.module,
             user = activeUser,
+            effectiveRole = navigationOptions.effectiveRole,
             publicKas = publicKas,
             wargaList = wargaList,
             suratList = suratList,
@@ -337,6 +340,8 @@ fun SmartRtApp(viewModel: SmartRtViewModel) {
             DashboardHomeContent(
               user = activeUser,
               navigationOptions = navigationOptions,
+              firestoreUserRole = firestoreUserRole,
+              isLiveSyncActive = isLiveSyncActive,
               region = region,
               branding = branding,
               stats = dashboardStats,

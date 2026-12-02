@@ -127,11 +127,11 @@
     },
     "WorkspaceLiveSection": {
       "title": "WorkspaceLiveSection",
-      "description": "Non-PII real-time broadcast section (settings/branding, approved kas, announcements/agenda, polling counts, umkm, environment) synced to all connected citizens.",
+      "description": "Real-time RT broadcast sections (settings/branding, approved kas, demografi, service, security, complaints, votes, community, democracy, umkm, lingkungan, non-admin member accounts) streamed to active workspace members.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string" },
-        "sectionId": { "type": "string", "enum": ["settings", "kas", "community", "democracy", "umkm", "lingkungan"] },
+        "sectionId": { "type": "string", "enum": ["settings", "kas", "community", "democracy", "umkm", "lingkungan", "demografi", "service", "security", "complaints", "votes", "accounts"] },
         "updatedByUid": { "type": "string" },
         "updatedByName": { "type": "string" },
         "items": { "type": "array" },

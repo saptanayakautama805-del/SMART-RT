@@ -373,3 +373,60 @@ test("Citizen submits citizen_request and queries only own submissions; admin an
       })
   );
 });
+
+test("Active member can read expanded live sections (demografi, service, security, complaints, votes, accounts) while outsider and arbitrary sections fail", async () => {
+  await seedWorkspaceAndRoles();
+  const adminDb = verifiedAuth(ADMIN_UID, "admin@rt32.id");
+  const wargaDb = verifiedAuth(WARGA_UID, "budi@gmail.com");
+  const outsiderDb = verifiedAuth(OUTSIDER_UID, "stranger@gmail.com");
+  const past = new Date(Date.now() - 2000);
+
+  const sections = ["demografi", "service", "security", "complaints", "votes", "accounts"];
+  for (const sec of sections) {
+    await assertSucceeds(
+      adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("live").doc(sec).set({
+        ownerId: ADMIN_UID,
+        sectionId: sec,
+        updatedByUid: ADMIN_UID,
+        updatedByName: "Super Admin RT 32",
+        items: [{ id: `${sec}_1` }],
+        meta: { count: 1 },
+        updatedAt: past,
+      })
+    );
+
+    await assertSucceeds(
+      wargaDb.collection("workspaces").doc(WORKSPACE_ID).collection("live").doc(sec).get()
+    );
+
+    await assertFails(
+      outsiderDb.collection("workspaces").doc(WORKSPACE_ID).collection("live").doc(sec).get()
+    );
+
+    await assertFails(
+      wargaDb.collection("workspaces").doc(WORKSPACE_ID).collection("live").doc(sec).set({
+        ownerId: ADMIN_UID,
+        sectionId: sec,
+        updatedByUid: WARGA_UID,
+        updatedByName: "Budi",
+        items: [],
+        meta: {},
+        updatedAt: past,
+      })
+    );
+  }
+
+  // Arbitrary unknown sectionId must be rejected
+  await assertFails(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("live").doc("unknown_section").set({
+      ownerId: ADMIN_UID,
+      sectionId: "unknown_section",
+      updatedByUid: ADMIN_UID,
+      updatedByName: "Super Admin RT 32",
+      items: [],
+      meta: {},
+      updatedAt: past,
+    })
+  );
+});
+

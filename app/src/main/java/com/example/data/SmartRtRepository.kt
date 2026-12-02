@@ -756,6 +756,9 @@ class SmartRtRepository(
   suspend fun applyIncomingCitizenRequest(req: CitizenRequestRemote): Boolean =
     WorkspaceSyncMapper.applyCitizenRequest(dao, req)
 
+  suspend fun reapplyPendingCitizenRequestIfMissing(req: CitizenRequestRemote): Boolean =
+    WorkspaceSyncMapper.reapplyPendingCitizenRequestIfMissing(dao, req)
+
   suspend fun applyIncomingCitizenRequestResolution(req: CitizenRequestRemote): Boolean =
     WorkspaceSyncMapper.applyCitizenRequestResolution(dao, req)
 

@@ -757,6 +757,8 @@ private fun SidebarNavItem(
 fun DashboardHomeContent(
   user: UserEntity,
   navigationOptions: NavigationOptions,
+  firestoreUserRole: FirestoreUserRoleResult? = null,
+  isLiveSyncActive: Boolean = false,
   region: RegionInfo,
   branding: BrandingConfig,
   stats: DashboardStats,
@@ -770,6 +772,7 @@ fun DashboardHomeContent(
   onExportFeedback: (String, Boolean) -> Unit,
 ) {
   val role = navigationOptions.effectiveRole
+  val localRole = UserRole.fromKey(user.role)
   val visibleModules = navigationOptions.visibleModules
   val todayText = SimpleDateFormat("EEEE, dd MMMM yyyy", Locale("id", "ID")).format(Date())
 
@@ -816,6 +819,34 @@ fun DashboardHomeContent(
         style = MaterialTheme.typography.bodyMedium,
         color = WarmMuted,
       )
+    }
+
+    if (localRole != UserRole.WARGA && isLiveSyncActive && firestoreUserRole?.role == UserRole.WARGA) {
+      Surface(
+        color = AmberGoldBg,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.45f)),
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("pending_cloud_role_banner"),
+      ) {
+        Column(
+          modifier = Modifier.padding(14.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          Text(
+            text = "Menunggu Konfirmasi Peran Cloud (${localRole.label})",
+            style = MaterialTheme.typography.titleSmall,
+            color = AmberGold,
+            fontWeight = FontWeight.SemiBold,
+          )
+          Text(
+            text = "Perangkat Google ini masih tercatat sebagai Warga di Cloud Live RT. Minta Super Admin memilih peran ${localRole.label} pada perangkat Anda di menu Kelola Akun → Perangkat Google Terhubung agar menu dan sinkronisasi pengurus aktif real-time.",
+            style = MaterialTheme.typography.bodySmall,
+            color = IvoryText,
+          )
+        }
+      }
     }
 
     // 4 Stat Cards (2x2 on compact, 4x1 on wide)

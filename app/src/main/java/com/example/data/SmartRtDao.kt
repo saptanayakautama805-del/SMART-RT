@@ -56,6 +56,25 @@ interface SmartRtDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsertUser(user: UserEntity)
 
+  @Transaction
+  suspend fun syncNonAdminUsers(items: List<UserEntity>) {
+    val nonAdmins = items.filter {
+      it.userId.isNotBlank() &&
+        it.username.isNotBlank() &&
+        UserRole.fromKey(it.role) != UserRole.SUPER_ADMIN
+    }
+    if (nonAdmins.isEmpty()) return
+    val existingById = observeUsersSnapshot().associateBy { it.userId }
+    nonAdmins.forEach { incoming ->
+      val existing = existingById[incoming.userId]
+      upsertUser(
+        incoming.copy(
+          terakhirLogin = incoming.terakhirLogin.ifBlank { existing?.terakhirLogin ?: "" },
+        ),
+      )
+    }
+  }
+
   // Warga (E-Demografi)
   @Query("SELECT * FROM warga ORDER BY nama ASC")
   fun observeWarga(): Flow<List<WargaEntity>>
